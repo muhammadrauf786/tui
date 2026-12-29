@@ -1,30 +1,12 @@
 import { text } from "../app/frame.ts"
 import { mergeStyles, resting } from "../app/theme.ts"
 import type { StyleInput } from "../cells/style.ts"
-import {
-  createNavigationState,
-  hintedIndex,
-  navigationMoveIndex,
-} from "../behaviors/list-navigation.ts"
-import {
-  createSelectionState,
-  selectionExtendTo,
-  selectionPick,
-  selectionSelectOnly,
-  selectionToggle,
-  type SelectionMode,
-  type SelectionOptions,
-} from "../behaviors/selection.ts"
-import {
-  anchoredOffset,
-  type ScrollAnchor,
-  scrollIntoView,
-  wheelKey,
-  wheelOffset,
-  wheelSteps,
-} from "../behaviors/scroll.ts"
+import { hintedIndex } from "../behaviors/list-navigation.ts"
+import { createList, type ListSource } from "../behaviors/list.ts"
+import { createSelection, type SelectionMode } from "../behaviors/selection.ts"
+import type { ScrollAnchor } from "../behaviors/scroll.ts"
 import type { ListKeysProps } from "../behaviors/list-keys.ts"
-import { createTypeaheadState, typeaheadFindIndex } from "../behaviors/typeahead.ts"
+import { createTypeaheadState } from "../behaviors/typeahead.ts"
 import {
   type ChangeDetails,
   controllable,
@@ -113,16 +95,6 @@ function createListbox() {
           "",
         (props, value, details) => props.onHighlight?.(value, details),
       ),
-      /** The first row in view. */
-      offset: 0,
-      /** The number of items drawn last, to anchor the view as they change. */
-      shownTotal: -1,
-      /** The highlighted index drawn last: the view scrolls to it when it changes. */
-      shown: -1,
-      /** The height drawn last: a resize scrolls back to the highlight. */
-      shownRows: -1,
-      /** Whether the next draw scrolls the highlight into view, even when it didn't move. */
-      reveal: false,
       /**
        * Where the highlight was found last: each read checks that the item there is still the
        * highlighted one.
@@ -130,35 +102,67 @@ function createListbox() {
       highlightIndex: -1,
     }),
     api: (context, state) => {
-      const navigation = createNavigationState({
-        loop: () => context.props().loop ?? true,
-      })
-      const automatic = () => context.props().activation === "automatic"
       const typeahead = createTypeaheadState()
       function items() {
         return context.props().items ?? NO_ITEMS
       }
-      function valuesNow() {
-        const given = context.props().items
-        return given ? given.map((item) => item.value) : context.items()
-      }
-      function values() {
-        return valuesNow()
-      }
-      // The first value is asked for once per row while drawing; keep the frame's answer.
-      let firstGeneration = -1
-      let firstCached = ""
-      function firstValue() {
-        const generation = context.generation()
-        if (generation !== firstGeneration) {
-          firstGeneration = generation
-          const given = context.props().items
-          firstCached = given ? (given[0]?.value ?? "") : (context.items()[0] ?? "")
-        }
-        return firstCached
-      }
       function selectionMode() {
         return context.props().selectionMode ?? "single"
+      }
+      // The values in hand: the `items` prop's, or the ones a body drew last. Filled in place, so
+      // a key over a long list allocates nothing.
+      const valueList: string[] = []
+      function countNow() {
+        const given = context.props().items
+        return given === undefined ? context.items().length : given.length
+      }
+      function valueAt(index: number) {
+        const given = context.props().items
+        return given === undefined ? (context.items()[index] ?? "") : (given[index]?.value ?? "")
+      }
+      function values() {
+        const count = countNow()
+        if (valueList.length !== count) {
+          valueList.length = count
+        }
+        for (let index = 0; index < count; index++) {
+          valueList[index] = valueAt(index)
+        }
+        return valueList
+      }
+      function labelAt(index: number) {
+        const given = context.props().items
+        if (given === undefined) {
+          return context.labelOf(context.items()[index] ?? "")
+        }
+        const item = given[index]
+        return item ? item.label || item.value : ""
+      }
+      /** Moves the highlight when the item is there, read the way the last draw found it. */
+      function rowIndexOf(value: string) {
+        const given = context.props().items
+        const at =
+          given === undefined
+            ? context.items().indexOf(value)
+            : hintedIndex(given, value, state.highlightIndex)
+        if (given !== undefined) {
+          state.highlightIndex = at
+        }
+        return at
+      }
+      const source: ListSource = {
+        rowCount: countNow,
+        values,
+        has: (value) => rowIndexOf(value) >= 0,
+        isDisabled: () => false,
+        labelOf: (value) => {
+          const at = rowIndexOf(value)
+          return at < 0 ? value : labelAt(at)
+        },
+        labelAt,
+        valueAt,
+        rowDisabled: () => false,
+        rowIndexOf,
       }
       /** The selected values: the `value` prop's or stored one, or every checked item in multiple mode. */
       function selectedValues() {
@@ -195,122 +199,51 @@ function createListbox() {
         }
         return state.value.get() === value
       }
-      /** The highlighted item, or the first when none is. */
-      function current() {
-        return state.highlighted.get() || firstValue()
-      }
-      const selectionOptions: SelectionOptions = {
-        mode: selectionMode,
-        values: valuesNow,
+      const list = createList({
+        source,
+        highlighted: state.highlighted,
         selected: selectedValues,
-        has: isSelected,
-        set: setSelectedValues,
-        current,
-      }
-      const selection = createSelectionState()
+        hasSelected: isSelected,
+        setSelected: setSelectedValues,
+        selectionMode,
+        activation: () => (context.props().activation === "automatic" ? "automatic" : "manual"),
+        selection: (options) => createSelection(options),
+        typeahead: () => typeahead,
+        typeaheadEnabled: () => context.props().typeahead !== false,
+        loop: () => context.props().loop ?? true,
+        spaceSelects: () => context.props().spaceSelects !== false,
+        wheelAsArrows: () => context.props().wheelAsArrows === true,
+        anchor: () => context.props().anchor ?? "top",
+        disabled: () => context.props().disabled === true,
+        // The keys start on the first item, as a listbox does, whether or not one is chosen.
+        current: () => state.highlighted.get() || valueAt(0),
+        // Enter or Space picks the item the way a click does, unless the item took the key.
+        onItemPress: (value, key) => selectionMode() === "single" && context.press(value, key),
+        generation: () => context.generation(),
+      })
       function select(value: string, key: Key | null) {
-        state.reveal = true
-        state.highlighted.set(value, "item-press", key)
-        return selectionSelectOnly(selection, selectionOptions, value, key)
+        const changed = list.select(value, key)
+        list.reveal()
+        return changed
       }
       function toggle(value: string, key: Key | null) {
-        state.reveal = true
-        state.highlighted.set(value, "item-press", key)
-        return selectionToggle(selection, selectionOptions, value, key)
+        const changed = list.toggle(value, key)
+        list.reveal()
+        return changed
       }
       /** Picks an item as a click or Enter does, with its modifiers. */
       function pick(value: string, key: Key | null) {
-        if (context.props().disabled === true) {
-          return false
-        }
-        state.reveal = true
-        const extending = selectionMode() === "multiple" && key?.shift === true
-        if (!extending) {
-          state.highlighted.set(value, "item-press", key)
-        }
-        const changed = selectionPick(selection, selectionOptions, value, key)
-        if (extending) {
-          state.highlighted.set(value, "item-press", key)
-        }
+        const changed = list.pick(value, key)
+        list.reveal()
         return changed
-      }
-      /** Moves the highlight, and picks the item too when selection follows it. */
-      function moveTo(value: string, key: Key) {
-        if (!state.highlighted.set(value, "list-navigation", key)) {
-          return
-        }
-        state.reveal = true
-        if (automatic() && selectionMode() === "single") {
-          setSelectedValues([value], "list-navigation", key)
-        }
-      }
-      function navigate(key: Key) {
-        if (context.props().disabled === true) {
-          return false
-        }
-        // Navigation and typeahead read the items themselves, so an edit anywhere
-        // in an array changed in place is seen on the next key, without a value list.
-        const given = context.props().items
-        const drawn = given ? NO_VALUES : context.items()
-        const count = given ? given.length : drawn.length
-        const at = current()
-        const from = given ? hintedIndex(given, at, state.highlightIndex) : drawn.indexOf(at)
-        const index = navigationMoveIndex(navigation, count, from, key)
-        const moved = index === null ? null : ((given ? given[index]?.value : drawn[index]) ?? null)
-        if (moved !== null && index !== null) {
-          if (key.shift && selectionMode() === "multiple") {
-            selectionExtendTo(selection, selectionOptions, moved, key)
-          }
-          moveTo(moved, key)
-          if (current() === moved) {
-            state.highlightIndex = index
-          }
-          return true
-        }
-        if (context.props().typeahead !== false) {
-          const found = typeaheadFindIndex(
-            typeahead,
-            count,
-            (position) => {
-              if (given) {
-                const item = given[position]
-                return item ? item.label || item.value : ""
-              }
-              return context.labelOf(drawn[position] ?? "")
-            },
-            from,
-            key,
-          )
-          if (found !== null) {
-            const next = given ? given[found]?.value : drawn[found]
-            if (next !== undefined) {
-              moveTo(next, key)
-              return true
-            }
-          }
-        }
-        const space =
-          context.props().spaceSelects !== false &&
-          key.name === "char" &&
-          key.text === " " &&
-          !key.alt &&
-          (!key.ctrl || selectionMode() === "multiple")
-        const picks = key.name === "enter" || space
-        if (picks && key.alone && at) {
-          if (selectionMode() === "multiple") {
-            toggle(at, key)
-          } else if (!context.press(at, key)) {
-            select(at, key)
-          }
-          return true
-        }
-        return false
       }
       return {
         items,
+        list,
         /** The values of its items: the `items` prop's, or the ones drawn last. */
         values,
-        current,
+        /** The item the keys are on. */
+        current: () => list.current(),
         selectionMode,
         /** The selected values: `[value]` in single mode, `selectedValues` in multiple mode. */
         selectedValues,
@@ -318,8 +251,9 @@ function createListbox() {
         isSelected,
         /** Moves the highlight to an item, and scrolls it into view. */
         highlight: (value: string) => {
-          state.reveal = true
-          return state.highlighted.set(value, "imperative", null)
+          const changed = list.highlight(value)
+          list.reveal()
+          return changed
         },
         /** Picks an item, dropping the rest of the selection. */
         select,
@@ -328,7 +262,7 @@ function createListbox() {
         /** Picks an item as a click or Enter does, with its modifiers. */
         pick,
         /** What a key does in the list, as `Content` does with it. True when it did something. */
-        navigate,
+        navigate: (key: Key) => list.keys(key),
       }
     },
     agent: (root) => ({
@@ -425,65 +359,19 @@ function createListbox() {
             return false
           }
           // A body that draws no Items keeps the old click on a row by its position.
-          const item = content.api.items()[content.state.offset + mouse.y - content.rect.y]
+          const item = content.api.items()[content.api.list.offset() + mouse.y - content.rect.y]
           if (!item) {
             return false
           }
           content.api.pick(item.value, key)
           return true
         },
-        wheel: (key, content) => {
-          if (content.props.wheelAsArrows) {
-            const arrow = wheelKey(key)
-            return arrow ? content.api.navigate(arrow) : false
-          }
-          const ticks = wheelSteps(key)
-          if (ticks === 0 || content.rect.rows === 0) {
-            return false
-          }
-          const items = content.api.items()
-          const next = wheelOffset(
-            content.state.offset,
-            ticks,
-            content.rect.rows,
-            items.length,
-            content.frame.wheelRows,
-          )
-          if (next === content.state.offset) {
-            return false
-          }
-          content.state.offset = next
-          return true
-        },
+        wheel: (key, content) =>
+          content.api.list.wheel(key, content.rect.rows, content.frame.wheelRows),
         draw: (content) => {
           const items = content.api.items()
-          const at = content.api.current()
-          const found = hintedIndex(items, at, content.state.highlightIndex)
-          content.state.highlightIndex = found
-          const index = Math.max(0, found)
           const { x, y, columns, rows } = content.rect
-          // Content changes keep the row the anchor names; the view still follows the highlight
-          // when the highlight moves, not when the wheel moved the view away from it.
-          let offset = anchoredOffset(
-            content.state.offset,
-            content.state.shownTotal,
-            items.length,
-            rows,
-            content.props.anchor ?? "top",
-          )
-          content.state.shownTotal = items.length
-          offset = Math.min(offset, Math.max(0, items.length - rows))
-          if (
-            content.state.reveal ||
-            index !== content.state.shown ||
-            rows !== content.state.shownRows
-          ) {
-            offset = scrollIntoView(offset, index, rows, items.length)
-            content.state.reveal = false
-            content.state.shown = index
-            content.state.shownRows = rows
-          }
-          content.state.offset = offset
+          const offset = content.api.list.settle(rows)
           for (let row = 0; row < rows && offset + row < items.length; row++) {
             Item(content, { x, y: y + row, columns, rows: 1 }, null, items[offset + row])
           }

@@ -3,6 +3,7 @@ import type { Key } from "../terminal/keys.ts"
 import {
   createNavigationState,
   navigationMove,
+  navigationMoveIndex,
   type NavigationOrientation,
   type NavigationState,
 } from "./list-navigation.ts"
@@ -15,7 +16,7 @@ import {
   wheelSteps,
 } from "./scroll.ts"
 import type { Selection, SelectionMode, SelectionOptions } from "./selection.ts"
-import { typeaheadFind, type TypeaheadState } from "./typeahead.ts"
+import { typeaheadFind, typeaheadFindIndex, type TypeaheadState } from "./typeahead.ts"
 
 const NO_VALUES: readonly string[] = []
 
@@ -42,6 +43,22 @@ interface ListSource {
   has: (value: string) => boolean
   /** Whether the keys and the pointer skip a value. */
   isDisabled: (value: string) => boolean
+  /**
+   * The value at that index of `values()`, for a source that can answer without building the
+   * array. `values()[index]` unless set.
+   */
+  valueAt?: (index: number) => string
+  /**
+   * The label at that index of `values()`, which typeahead matches, empty for a row the keys skip.
+   * `labelOf(values()[index])` unless set. A source that gives it keeps typeahead from reading
+   * every row's value.
+   */
+  labelAt?: (index: number) => string
+  /**
+   * Whether the row at that index of `values()` is skipped, for a source that can answer without
+   * finding the value first. `isDisabled(values()[index])` unless set.
+   */
+  rowDisabled?: (index: number) => boolean
   /** A value's label, which typeahead matches. */
   labelOf: (value: string) => string
   /** A value's visual row, for scrolling it into view, or -1. */
@@ -51,6 +68,76 @@ interface ListSource {
    * The value itself unless set.
    */
   resolve?: (value: string) => string
+}
+
+/** An item a list moves through: a value, the label typed letters match, and a `disabled` flag. @experimental */
+interface ListEntry {
+  /** The item's value, unique in the list. */
+  value: string
+  /** What's drawn, and what typeahead matches; the value when it's empty or missing. */
+  label?: string
+  /** Whether the keys and the pointer skip it. */
+  disabled?: boolean
+}
+
+/**
+ * A `ListSource` over items that carry a value, a label and a `disabled` flag: a listbox's items, a
+ * checkbox group's, a select's. It reads the items in hand on every call, so an edit anywhere in an
+ * array changed in place is seen by the next key, and it fills its values array in place, so a key
+ * that moves the highlight allocates nothing.
+ * @experimental
+ */
+function createListSource(items: () => readonly ListEntry[]): ListSource {
+  const valueList: string[] = []
+  /**
+   * Where the last item found was. A key asks for the row the highlight is on and then the rows
+   * after it, so the item after that one is found without a search.
+   */
+  let known = -1
+  function indexOf(value: string) {
+    const list = items()
+    if (list[known]?.value === value) {
+      return known
+    }
+    const next = known >= 0 && known + 1 < list.length ? known + 1 : 0
+    if (list[next]?.value === value) {
+      known = next
+      return next
+    }
+    known = list.findIndex((entry) => entry.value === value)
+    return known
+  }
+  function values() {
+    const list = items()
+    if (valueList.length !== list.length) {
+      valueList.length = list.length
+    }
+    for (let index = 0; index < list.length; index++) {
+      valueList[index] = list[index]?.value ?? ""
+    }
+    return valueList
+  }
+  function labelOf(value: string) {
+    const at = indexOf(value)
+    return at < 0 ? value : items()[at]?.label || value
+  }
+  return {
+    rowCount: () => items().length,
+    values,
+    has: (value) => indexOf(value) >= 0,
+    isDisabled: (value) => {
+      const at = indexOf(value)
+      return at >= 0 && items()[at]?.disabled === true
+    },
+    valueAt: (index) => items()[index]?.value ?? "",
+    labelAt: (index) => {
+      const entry = items()[index]
+      return entry === undefined ? "" : entry.label || entry.value
+    },
+    rowDisabled: (index) => items()[index]?.disabled === true,
+    labelOf,
+    rowIndexOf: (value) => indexOf(value),
+  }
 }
 
 /** What a list's keys do beyond moving. @experimental */
@@ -68,6 +155,41 @@ interface ListKeyHooks {
   onPick?: (value: string, key: Key) => boolean
   /** Called when a key moved the highlight, so the caller stores the row it moved to. */
   onMove?: (value: string, key: Key) => void
+}
+
+/** The value a key moves the highlight to, read by index. Null when the key moves nothing. */
+function moveToIndex(
+  source: ListSource,
+  navigation: NavigationState,
+  current: string,
+  key: Key,
+  valueAt: (index: number) => string,
+  rowDisabled: (index: number) => boolean,
+) {
+  const count = rowsOf(source)
+  const index = navigationMoveIndex(navigation, count, source.rowIndexOf(current), key, rowDisabled)
+  return index === null ? null : valueAt(index)
+}
+
+/** The value a typed letter finds, read by index. Null when it finds none. */
+function typeaheadFindRow(
+  state: TypeaheadState,
+  source: ListSource,
+  labelAt: (index: number) => string,
+  current: string,
+  key: Key,
+  rowDisabled: (index: number) => boolean,
+) {
+  const count = rowsOf(source)
+  const found = typeaheadFindIndex(
+    state,
+    count,
+    labelAt,
+    source.rowIndexOf(current),
+    key,
+    rowDisabled,
+  )
+  return found === null ? null : (source.valueAt?.(found) ?? source.values()[found] ?? "")
 }
 
 /**
@@ -92,8 +214,15 @@ function listKeys(
   if (hooks !== null && hooks.onKey !== undefined && hooks.onKey(key, current) === true) {
     return true
   }
-  const values = source.values()
-  const moved = navigationMove(navigation, values, current, key, source.isDisabled)
+  // A source that reads a row by its index moves and matches typed letters without building the
+  // values array, so a key over a long list reads a row or two rather than all of them.
+  const valueAt = source.valueAt
+  const rowDisabled = source.rowDisabled
+  const indexed = valueAt !== undefined && rowDisabled !== undefined
+  const moved =
+    indexed && valueAt !== undefined && rowDisabled !== undefined
+      ? moveToIndex(source, navigation, current, key, valueAt, rowDisabled)
+      : navigationMove(navigation, source.values(), current, key, source.isDisabled)
   if (moved !== null) {
     if (hooks !== null && hooks.onMove !== undefined) {
       hooks.onMove(moved, key)
@@ -101,7 +230,11 @@ function listKeys(
     return true
   }
   if (typeahead !== null) {
-    const found = typeaheadFind(typeahead, values, source.labelOf, current, key, source.isDisabled)
+    const labelAt = source.labelAt
+    const found =
+      labelAt !== undefined && rowDisabled !== undefined
+        ? typeaheadFindRow(typeahead, source, labelAt, current, key, rowDisabled)
+        : typeaheadFind(typeahead, source.values(), source.labelOf, current, key, source.isDisabled)
     if (found !== null) {
       if (hooks !== null && hooks.onMove !== undefined) {
         hooks.onMove(found, key)
@@ -112,13 +245,21 @@ function listKeys(
   const space =
     spaceSelects && key.name === "char" && key.text === " " && !key.alt && (!key.ctrl || spaceCtrl)
   const picks = key.name === "enter" || space
-  if (!picks || !key.alone || !current) {
+  if (!picks || !key.alone) {
     return false
   }
+  // Enter with Ctrl, Alt or Shift is the app's shortcut, as Space's are above.
+  if (key.name === "enter" && (key.ctrl || key.alt || key.shift)) {
+    return false
+  }
+  // Enter runs its own handler before the row matters: a form submits with no rows to pick.
   if (key.name === "enter" && hooks !== null && hooks.onEnter !== undefined) {
     if (hooks.onEnter(current, key) === true) {
       return true
     }
+  }
+  if (!current) {
+    return false
   }
   return hooks !== null && hooks.onPick !== undefined && hooks.onPick(current, key)
 }
@@ -158,12 +299,18 @@ function listCurrent(
       }
     }
   }
-  const values = source.values()
-  for (let index = 0; index < values.length; index++) {
-    const value = values[index]
-    if (!source.isDisabled(value)) {
-      return value
+  const count = rowsOf(source)
+  const valueAt = source.valueAt
+  const rowDisabled = source.rowDisabled
+  for (let index = 0; index < count; index++) {
+    if (rowDisabled !== undefined && rowDisabled(index)) {
+      continue
     }
+    const value = valueAt === undefined ? (source.values()[index] ?? "") : valueAt(index)
+    if (rowDisabled === undefined && source.isDisabled(value)) {
+      continue
+    }
+    return value
   }
   return ""
 }
@@ -282,6 +429,16 @@ interface ListBehaviorOptions {
   /** Whether moving past an end goes around. False unless set. */
   loop?: () => boolean
   /**
+   * The row the keys are on, for a component that reads it its own way: a listbox keeps the first
+   * item rather than the chosen one. `listCurrent` unless set.
+   */
+  current?: () => string
+  /**
+   * The frame's counter, so a draw that reads the row the keys are on for every row it draws
+   * works it out once. Leave it out and every read works it out again.
+   */
+  generation?: () => number
+  /**
    * Builds the selection, such as `createSelection`. It receives the options this list reads
    * from: the source's values, the selected values, its setters, the current value, and
    * which values are selectable. Nothing selects when unset.
@@ -289,9 +446,15 @@ interface ListBehaviorOptions {
   selection?: (options: SelectionOptions) => Selection
   /**
    * Builds the typeahead's memory, such as `createTypeaheadState`, or returns null for a list that
-   * leaves typed letters to the app. Typed letters move the highlight when it has one.
+   * leaves typed letters to the app. Typed letters move the highlight when it has one. It is built
+   * once, so a query typed a letter at a time adds up.
    */
   typeahead?: () => TypeaheadState | null
+  /**
+   * Whether typed letters find rows now, for a component whose prop turns them off again. True
+   * unless set.
+   */
+  typeaheadEnabled?: () => boolean
   /** Whether Space picks the highlighted item. True unless set. */
   spaceSelects?: () => boolean
   /** Whether Ctrl+A selects every enabled item in multiple mode. True unless set. */
@@ -330,6 +493,10 @@ function createList(options: ListBehaviorOptions) {
     orientation: () => options.orientation?.() ?? "vertical",
   })
   const typeahead = options.typeahead === undefined ? null : options.typeahead()
+  /** Typed letters' memory, or null when the component has turned them off since it was made. */
+  function typeaheadNow() {
+    return typeahead !== null && (options.typeaheadEnabled?.() ?? true) ? typeahead : null
+  }
   const view = createListViewState()
   function selectedValues() {
     return options.selected === undefined ? NO_VALUES : options.selected()
@@ -346,8 +513,28 @@ function createList(options: ListBehaviorOptions) {
   function disabled() {
     return options.disabled?.() === true
   }
+  /** The generation the row the keys are on was read in, or -1 before a read. */
+  let atGeneration = -1
+  /** The row the keys are on, read once a generation: a draw asks for it for every row it draws. */
+  let at = ""
+  const at0 = options.current
+  function readCurrent() {
+    return at0 === undefined ? listCurrent(source, highlighted, options.selected ?? null) : at0()
+  }
   function current() {
-    return listCurrent(source, highlighted, options.selected ?? null)
+    const generation = options.generation?.()
+    if (generation === undefined) {
+      return readCurrent()
+    }
+    if (generation !== atGeneration) {
+      at = readCurrent()
+      atGeneration = generation
+    }
+    return at
+  }
+  /** Reads the row the keys are on again after a key, a press, or a change of the highlight. */
+  function forget() {
+    atGeneration = -1
   }
   const selection =
     options.selection?.({
@@ -372,6 +559,7 @@ function createList(options: ListBehaviorOptions) {
     )
   }
   function select(value: string, key: Key | null = null) {
+    forget()
     if (selection === null || disabled() || source.isDisabled(value)) {
       return false
     }
@@ -379,6 +567,7 @@ function createList(options: ListBehaviorOptions) {
     return selection.selectOnly(value, key)
   }
   function toggle(value: string, key: Key | null = null) {
+    forget()
     if (selection === null || disabled() || source.isDisabled(value)) {
       return false
     }
@@ -386,6 +575,7 @@ function createList(options: ListBehaviorOptions) {
     return selection.toggle(value, key)
   }
   function pick(value: string, key: Key | null = null) {
+    forget()
     if (selection === null || disabled() || source.isDisabled(value)) {
       return false
     }
@@ -405,11 +595,11 @@ function createList(options: ListBehaviorOptions) {
   }
   const hooks: ListKeyHooks = {
     disabled: options.disabled,
-    onKey: (key, at) => {
+    onKey: (key, row) => {
       if (selection !== null && selectsAll(key)) {
         return selection.toggleAll(key)
       }
-      return options.onKey?.(key, at) === true
+      return options.onKey?.(key, row) === true
     },
     onEnter: options.onEnter,
     onPick: (value, key) => {
@@ -439,9 +629,10 @@ function createList(options: ListBehaviorOptions) {
   }
   /** What a key does. True when it took it. */
   function keys(key: Key) {
+    forget()
     return listKeys(
       navigation,
-      typeahead,
+      typeaheadNow(),
       source,
       current(),
       key,
@@ -451,6 +642,7 @@ function createList(options: ListBehaviorOptions) {
     )
   }
   function highlight(value: string, key: Key | null = null) {
+    forget()
     return disabled() ? false : listHighlight(source, highlighted, value, key)
   }
   function settle(viewportRows: number) {
@@ -492,6 +684,7 @@ function createList(options: ListBehaviorOptions) {
 
 export {
   createList,
+  createListSource,
   createListViewState,
   listCurrent,
   listHighlight,
@@ -500,6 +693,7 @@ export {
   listSettle,
   listWheel,
   type ListBehaviorOptions,
+  type ListEntry,
   type ListKeyHooks,
   type ListSource,
   type ListViewState,

@@ -46,6 +46,129 @@ test("Space checks and unchecks; the values keep the items' order; Enter submits
   assert.deepEqual(app.screen()[1], "◼ Test")
 })
 
+test("Ctrl+A checks every item, and again unchecks them all", () => {
+  const changes: (readonly string[])[] = []
+  const app = createTestApp({
+    columns: 20,
+    rows: 3,
+    view: (frame) =>
+      CheckboxGroup.Root(
+        frame,
+        { id: "steps", items, onValueChange: (values) => changes.push(values) },
+        (root) => CheckboxGroup.Content(root, frame.rect),
+      ),
+  })
+  app.press("ctrl+a")
+  assert.deepEqual(app.screen(), ["◼ Lint", "◼ Test", "◼ Build"])
+  app.press("ctrl+a")
+  assert.deepEqual(app.screen(), ["◻ Lint", "◻ Test", "◻ Build"])
+  assert.deepEqual(changes, [["lint", "test", "build"], []])
+})
+
+test("a click checks or unchecks that item and leaves the other checks as they are", () => {
+  const changes: (readonly string[])[] = []
+  const app = createTestApp({
+    mouse: true,
+    columns: 20,
+    rows: 3,
+    view: (frame) =>
+      CheckboxGroup.Root(
+        frame,
+        { id: "steps", items, onValueChange: (values) => changes.push(values) },
+        (root) => CheckboxGroup.Content(root, frame.rect),
+      ),
+  })
+  app.click(1, 0)
+  app.click(1, 1)
+  assert.deepEqual(app.screen(), ["◼ Lint", "◼ Test", "◻ Build"])
+  app.click(1, 0)
+  assert.deepEqual(app.screen(), ["◻ Lint", "◼ Test", "◻ Build"], "a click unchecks a checked item")
+  assert.deepEqual(changes, [["lint"], ["lint", "test"], ["test"]])
+})
+
+test("Enter submits a checkbox group that has no items", () => {
+  const submitted: (readonly string[])[] = []
+  const app = createTestApp({
+    columns: 20,
+    rows: 2,
+    view: (frame) =>
+      CheckboxGroup.Root(
+        frame,
+        { id: "steps", items: [], onSubmit: (values) => submitted.push(values) },
+        (root) => CheckboxGroup.Content(root, frame.rect),
+      ),
+  })
+  app.press("enter")
+  assert.deepEqual(submitted, [[]])
+})
+
+test("Shift, Ctrl or Alt with Enter is the app's, not a submit", () => {
+  const submitted: (readonly string[])[] = []
+  const appKeys: string[] = []
+  const app = createTestApp({
+    columns: 20,
+    rows: 3,
+    view: (frame) =>
+      CheckboxGroup.Root(
+        frame,
+        { id: "steps", items, onSubmit: (values) => submitted.push(values) },
+        (root) => CheckboxGroup.Content(root, frame.rect),
+      ),
+    keys: (key) => {
+      appKeys.push(key.name)
+      return false
+    },
+  })
+  app.press("shift+enter")
+  app.press("ctrl+enter")
+  app.press("alt+enter")
+  assert.deepEqual(submitted, [], "no modified Enter submits")
+  assert.deepEqual(appKeys, ["enter", "enter", "enter"], "the app got each one")
+  app.press("enter")
+  assert.deepEqual(submitted, [[]], "Enter on its own still submits")
+})
+
+/** Items whose reads by index are counted: how many a keystroke takes to look through them. */
+function countedItems(count: number) {
+  const list = Array.from({ length: count }, (_, index) => ({
+    value: `check-${index}`,
+    label: `Check ${index}`,
+  }))
+  let reads = 0
+  const proxied = new Proxy(list, {
+    get(target, key, receiver) {
+      if (typeof key === "string" && /^[0-9]+$/.test(key)) {
+        reads++
+      }
+      return Reflect.get(target, key, receiver)
+    },
+  })
+  return {
+    items: proxied,
+    reads: () => reads,
+    reset: () => {
+      reads = 0
+    },
+  }
+}
+
+test("a typeahead keystroke reads each checkbox item a few times, not once per candidate", () => {
+  const counted = countedItems(2000)
+  const app = createTestApp({
+    columns: 24,
+    rows: 3,
+    view: (frame) =>
+      CheckboxGroup.Root(frame, { items: counted.items }, (root) =>
+        CheckboxGroup.Content(root, frame.rect),
+      ),
+  })
+  assert.equal(app.screen()[0], "◻ Check 0")
+  counted.reset()
+  app.press("z")
+  assert.equal(app.screen()[0], "◻ Check 0", "nothing starts with z")
+  assert.ok(counted.reads() <= 2000 * 4, `one keystroke read the items ${counted.reads()} times`)
+})
+
 test("an in-place edit in the middle of a long checkbox group reaches the next arrow", () => {
   const live = Array.from({ length: 2000 }, (_, index) => ({
     value: `check-${index}`,

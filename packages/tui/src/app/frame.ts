@@ -1,7 +1,7 @@
 import { type Cells, fill, type Rect, write } from "../cells/cells.ts"
 import type { StyleInput, Styles } from "../cells/style.ts"
 import type { AgentEntry } from "../primitive/primitive.ts"
-import type { Key } from "../terminal/keys.ts"
+import type { Key, MouseButton } from "../terminal/keys.ts"
 import type { PixelSize } from "../terminal/terminal.ts"
 import { defaultGlyphs, type Glyphs } from "./glyphs.ts"
 import { defaultSpacing, type Spacing } from "./spacing.ts"
@@ -94,6 +94,8 @@ interface PointerCaptureOptions {
   onCancel?: () => void
   /** Whether Escape ends the capture first: a dialog behind it and the app never see the key. */
   cancelOnEscape?: boolean
+  /** The button whose release ends the capture. Any release ends it unless set. */
+  button?: MouseButton
 }
 
 /** @internal Where a part was drawn, for the mouse: the last one drawn at a cell is on top. */
@@ -234,6 +236,8 @@ interface Frame {
    * sets it, and it clears on release.
    */
   captureKey: ((key: Key) => 0 | 1 | 2 | 3) | null
+  /** @internal Inside these bounds, only the last drag in a read moves the selection. */
+  dragBounds: Rect | null
   /**
    * @internal Ends the active pointer capture: `true` runs its `onCancel`, `false` only stops it.
    * Null when nothing captures the pointer.
@@ -280,6 +284,11 @@ interface Frame {
   focused: string
   /** @internal Tells frames apart, for the components drawn in each. */
   serial: number
+  /**
+   * @internal Whether the frame is drawn once and dropped, as a printed block's is: the components
+   * drawn in it keep nothing for a frame that comes again.
+   */
+  once: boolean
   /** @internal Counts the frames drawn. */
   generation: number
   /** @internal The components drawn this frame, by id. */
@@ -370,6 +379,7 @@ function createFrame(
     captureId: 0,
     captureTrap: "",
     cancelPointer: undefined,
+    dragBounds: null,
     pointerRoot: "",
     pointerTrap: "",
     animating: false,
@@ -386,6 +396,7 @@ function createFrame(
     focusables: [],
     focused: "",
     serial: serials++,
+    once: false,
     generation: 0,
     seen: new Set(),
     suffixes: new Map(),

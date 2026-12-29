@@ -166,6 +166,38 @@ function stepValue(value: number, delta: number, min: number, max: number, step:
   return snapToStep(value + delta, min, max, step)
 }
 
+/**
+ * Where a key moves a value in a range: the arrows by a step, the page keys by ten, Home and End
+ * to the ends. Null when the key moves nothing; Ctrl and Alt are never the range's.
+ * @experimental
+ */
+function rangeKey(value: number, key: Key, min: number, max: number, step: number) {
+  if (key.ctrl || key.alt) {
+    return null
+  }
+  const low = lowOf(min)
+  const high = highOf(max, low)
+  const size = stepOf(step)
+  const current = clampValue(value, low, high)
+  let next = current
+  if (key.name === "left" || key.name === "down") {
+    next = current - size
+  } else if (key.name === "right" || key.name === "up") {
+    next = current + size
+  } else if (key.name === "home") {
+    next = low
+  } else if (key.name === "end") {
+    next = high
+  } else if (key.name === "pageup") {
+    next = current - size * 10
+  } else if (key.name === "pagedown") {
+    next = current + size * 10
+  } else {
+    return null
+  }
+  return snapToStep(next, min, max, step)
+}
+
 /** The fraction of a value between the bounds, 0 to 1. @experimental */
 function fractionOfValue(value: number, min: number, max: number) {
   const low = lowOf(min)
@@ -456,6 +488,7 @@ export {
   cellOfValue,
   createRange,
   fractionOfValue,
+  rangeKey,
   snapToStep,
   stepValue,
   valueAtCellValue,

@@ -114,11 +114,16 @@ function widthsOf(given: readonly TableColumn[], columns: number, gap: number) {
   })
 }
 
-/** A cell's text fit to `width`, on the side its column says. */
-function fit(value: string, width: number, align: "left" | "right") {
-  const cut = truncate(value, width)
-  const pad = " ".repeat(Math.max(0, width - widthOf(cut)))
+/** A cell's text fit to `width`, on the side its column says, at the frame's ambiguous width. */
+function fit(value: string, width: number, align: "left" | "right", ambiguousWidth: number) {
+  const cut = truncate(value, width, "…", ambiguousWidth)
+  const pad = " ".repeat(Math.max(0, width - widthOf(cut, ambiguousWidth)))
   return align === "right" ? pad + cut : cut + pad
+}
+
+/** Whether row `index` holds `value`, for a hint that may be stale. */
+function matchesRow(list: readonly TableRow[], index: number, value: string) {
+  return index >= 0 && index < list.length && list[index]?.value === value
 }
 
 function createTable() {
@@ -178,9 +183,9 @@ function createTable() {
       // The rows' values, refreshed in place: an array changed in place is seen by the next key,
       // and a key that moves the highlight allocates nothing.
       const valueList: string[] = []
-      const valueLabels = new Map<string, string>()
-      let labelsReady = true
+      let labelHint = -1
       function rowValues() {
+        labelHint = -1
         const list = rows()
         if (valueList.length !== list.length) {
           valueList.length = list.length
@@ -189,23 +194,41 @@ function createTable() {
           const row = list[index]
           valueList[index] = row === undefined ? "" : row.value
         }
-        labelsReady = false
         return valueList
       }
-      /** A row's first cell, which typeahead matches. Read by the first typed letter of a key. */
+      /** A row's first cell, which typeahead matches, found from the last row typeahead read. */
       function labelOf(value: string) {
-        if (!labelsReady) {
-          labelsReady = true
-          valueLabels.clear()
-          const list = rows()
-          for (let index = 0; index < list.length; index++) {
-            const row = list[index]
-            if (row !== undefined) {
-              valueLabels.set(row.value, row.cells[0] ?? row.value)
+        const list = rows()
+        if (list.length === 0) {
+          return value
+        }
+        let at = -1
+        if (labelHint >= 0) {
+          const next = labelHint + 1 < list.length ? labelHint + 1 : 0
+          if (matchesRow(list, next, value)) {
+            at = next
+          }
+        }
+        if (at < 0) {
+          const after = known >= 0 ? (known + 1 < list.length ? known + 1 : 0) : 0
+          if (matchesRow(list, after, value)) {
+            at = after
+          } else if (matchesRow(list, known, value)) {
+            at = known
+          } else {
+            for (let index = list.length - 1; index >= 0; index--) {
+              if (list[index]?.value === value) {
+                at = index
+                break
+              }
             }
           }
         }
-        return valueLabels.get(value) ?? value
+        if (at < 0) {
+          return value
+        }
+        labelHint = at
+        return list[at]?.cells[0] ?? list[at]?.value ?? value
       }
       /**
        * The rows as the list behaviors read them. Typeahead matches a row's first cell, which is
@@ -270,7 +293,11 @@ function createTable() {
       }
       function setSelectedValues(values: readonly string[], reason: string, key: Key | null) {
         if (selectionMode() === "multiple") {
-          return state.selectedValues.set(values, reason, key)
+          return state.selectedValues.set(
+            values === valueList ? values.slice() : values,
+            reason,
+            key,
+          )
         }
         const single = values.length ? values[values.length - 1] : ""
         if (context.props().selectedValues !== undefined) {
@@ -280,7 +307,7 @@ function createTable() {
       }
       const selectionOptions: SelectionOptions = {
         mode: selectionMode,
-        values: () => rows().map((row) => row.value),
+        values: rowValues,
         selected: selectedValues,
         has: isSelected,
         set: setSelectedValues,
@@ -422,9 +449,11 @@ function createTable() {
       function lineOf(part: TablePart, cells: readonly string[], room: number) {
         const columns = part.api.columns()
         const widths = widthsOf(columns, room, part.spacing.columnGap)
+        // The widths the cells draw at: an ambiguous character takes the frame's, not one.
+        const ambiguous = part.frame.cells.ambiguousWidth
         return columns
           .map((column, index) =>
-            fit(cells[index] ?? "", widths[index] ?? 0, column.align ?? "left"),
+            fit(cells[index] ?? "", widths[index] ?? 0, column.align ?? "left", ambiguous),
           )
           .join(" ".repeat(part.spacing.columnGap))
       }
@@ -457,7 +486,9 @@ function createTable() {
               : item.api.rows().find((candidate) => candidate.value === item.value)
           const { x, y, columns } = item.rect
           const drawn = lineOf(item, row?.cells ?? [], columns)
-          const padding = " ".repeat(Math.max(0, columns - widthOf(drawn)))
+          const padding = " ".repeat(
+            Math.max(0, columns - widthOf(drawn, item.frame.cells.ambiguousWidth)),
+          )
           text(item.frame, x, y, drawn + padding, item.style, item.rect)
         },
       })
@@ -520,7 +551,9 @@ function createTable() {
               instanceStyle(rowStyle(content, item.value), content.props.style ?? NO_STYLE),
             )
             const drawn = lineOf(content, item.cells, room)
-            const padding = " ".repeat(Math.max(0, room - widthOf(drawn)))
+            const padding = " ".repeat(
+              Math.max(0, room - widthOf(drawn, content.frame.cells.ambiguousWidth)),
+            )
             text(content.frame, x, y + 1 + row, drawn + padding, style, content.rect)
           }
         },

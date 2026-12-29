@@ -334,6 +334,23 @@ test("a flush ends an oversize reply's discard", () => {
   assert.equal(held.read("y")[0]?.name, "char")
 })
 
+test("a zero sequence delay ends an oversize reply's discard with the read", () => {
+  // An OSC of 256 bytes is past the 255 a read can hold, and an APC of 4096 past its 4095.
+  const osc = createKeyReader({ sequenceDelay: 0 })
+  assert.deepEqual(osc.read("\x1b]" + "x".repeat(254)), [], "the reply is past its cap")
+  assert.deepEqual(keyNames(osc.read("go\r")), ["char", "char", "enter"], "typing comes through")
+
+  const apc = createKeyReader({ sequenceDelay: 0 })
+  assert.deepEqual(apc.read("\x1b_" + "G".repeat(4094)), [])
+  assert.deepEqual(keyNames(apc.read("ok")), ["char", "char"])
+
+  // Under the cap the prefix is held, and a zero delay still drops it at the read's end.
+  const held = createKeyReader({ sequenceDelay: 0 })
+  assert.deepEqual(held.read("\x1b]" + "x".repeat(253)), [])
+  assert.deepEqual(held.read("\x1b_" + "G".repeat(4093)), [])
+  assert.deepEqual(keyNames(held.read("go")), ["char", "char"])
+})
+
 test("the kitty keyboard protocol's keys: Shift+Enter, Escape, Ctrl and Alt, and never Cmd as text", () => {
   const reader = createKeyReader()
   const [shiftEnter, escape, ctrlC, altB, ctrlShiftA] = reader.read(
@@ -346,7 +363,10 @@ test("the kitty keyboard protocol's keys: Shift+Enter, Escape, Ctrl and Alt, and
   assert.ok(matchesShortcut(altB, "alt+b"))
   assert.ok(ctrlShiftA.ctrl && ctrlShiftA.shift && ctrlShiftA.text === "a")
   // Cmd+C, and Caps Lock held with Ctrl+C.
-  assert.deepEqual(reader.read("\x1b[99;9u"), [])
+  const [copy] = reader.read("\x1b[99;9u")
+  assert.ok(matchesShortcut(copy, "cmd+c"))
+  assert.equal(copy.text, "")
+  assert.ok(!matchesShortcut(copy, "ctrl+c"))
   assert.ok(matchesShortcut(reader.read("\x1b[99;69u")[0], "ctrl+c"))
 })
 
@@ -375,9 +395,38 @@ test("with every key's events: modifiers, the keypad, the focus, and what's neve
     .map((item) => `${item.name}${item.text}`)
   assert.deepEqual(seen, ["shift", "ctrl", "char2", "enter", "up", "focus", "blur"])
   // The flags the terminal reports, F13, Cmd+C, Cmd alone, and control codes as text.
-  assert.deepEqual(reader.read("\x1b[?27u\x1b[57376u\x1b[99;9u\x1b[57444;9u"), [])
+  assert.deepEqual(keyNames(reader.read("\x1b[?27u\x1b[57376u\x1b[99;9u\x1b[57444;9u")), ["copy"])
+  assert.deepEqual(reader.read("\x1b[99;10u\x1b[118;9u\x1b[99;17u"), [])
   const [typed] = reader.read("\x1b[97;1;7:57400u")
   assert.equal(typed.text, "a")
+})
+
+test("kitty's lock modifiers leave Enter the Enter key", () => {
+  // Caps Lock is 64 and Num Lock 128 added to the modifiers: neither is Shift, Alt or Ctrl.
+  for (const bytes of ["\x1b[13u", "\x1b[13;65u", "\x1b[13;129u", "\x1b[13;193u"]) {
+    assert.deepEqual(names(bytes), ["enter"], JSON.stringify(bytes))
+    const [enter] = read(bytes)
+    assert.ok(enter)
+    assert.ok(!enter.ctrl && !enter.alt && !enter.shift, JSON.stringify(bytes))
+  }
+  for (const bytes of ["\x1b[13;2u", "\x1b[13;3u", "\x1b[13;5u"]) {
+    assert.deepEqual(names(bytes), ["newline"], JSON.stringify(bytes))
+  }
+})
+
+test("a kitty key's code point has to be one a character can have", () => {
+  const reader = createKeyReader()
+  // A zero or missing code, a surrogate, and past the last code point: no key at all.
+  assert.deepEqual(reader.read("\x1b[0u\x1b[;1u\x1b[55296u\x1b[56319u\x1b[1114112u"), [])
+  // A bare introducer has no code to read: the reader types its final byte, never a NUL.
+  const [bare] = reader.read("\x1b[u")
+  assert.notEqual(bare?.text, "\x00")
+  const [typed] = reader.read("\x1b[97;1;55296u")
+  assert.ok(typed)
+  assert.equal(typed.name, "char")
+  assert.equal(typed.text, "a", "a typed surrogate is left out")
+  const [pair] = reader.read("\x1b[97;1;97:55296:98u")
+  assert.equal(pair?.text, "ab", "a surrogate among the typed code points is left out")
 })
 
 test("the space bar matches the shortcut space, with its modifiers", () => {

@@ -1,13 +1,11 @@
 import { text } from "../app/frame.ts"
 import { focusStyle, instanceStyle, mergeStyles } from "../app/theme.ts"
-import { createNavigationState, navigationMoveIndex } from "../behaviors/list-navigation.ts"
-import { scrollIntoView } from "../behaviors/scroll.ts"
+import { createList, type ListSource } from "../behaviors/list.ts"
 import type { ListKeysProps } from "../behaviors/list-keys.ts"
-import { createTypeaheadState, typeaheadFindIndex } from "../behaviors/typeahead.ts"
+import { createTypeaheadState } from "../behaviors/typeahead.ts"
 import type { StyleInput } from "../cells/style.ts"
 import {
   type ChangeDetails,
-  type Controllable,
   controllable,
   definePrimitive,
   type PrimitiveContext,
@@ -20,6 +18,7 @@ import type { ListboxItem } from "./listbox.ts"
 
 const NONE: StyleInput = {}
 const NO_ITEMS: readonly ListboxItem[] = []
+const NO_VALUES: readonly string[] = []
 
 /** @experimental */
 interface SelectProps extends RootProps, ListKeysProps {
@@ -48,79 +47,21 @@ interface SelectProps extends RootProps, ListKeysProps {
   disabled?: boolean
 }
 
-interface SelectState {
-  value: Controllable<string>
-  open: Controllable<boolean>
-  highlighted: Controllable<string>
-  offset: number
-  /** The frame the items below were read in, and the items themselves. */
-  frame: number
-  items: readonly ListboxItem[] | undefined
-  /** Where each value sits in those items: read once a frame, not once a row. */
-  places: Map<string, number>
-}
-
 function itemsOf(props: SelectProps) {
   return props.items ?? NO_ITEMS
 }
 
-// Where `value` sits in the frame's items, or -1: each value is looked for once a frame rather
-// than once a row, and the answers are dropped when the frame or the items change.
-function indexOf(state: SelectState, items: readonly ListboxItem[], value: string, frame: number) {
-  if (state.frame !== frame || state.items !== items) {
-    state.frame = frame
-    state.items = items
-    state.places.clear()
-  }
-  const known = state.places.get(value)
-  if (known !== undefined) {
-    return known
-  }
-  let at = -1
+/**
+ * Where `value` sits among `items`, or -1. A hole in the array is no item, not an error, and it
+ * allocates nothing, so the keys can read it.
+ */
+function positionOf(items: readonly ListboxItem[], value: string) {
   for (let index = 0; index < items.length; index++) {
     if (items[index]?.value === value) {
-      at = index
-      break
+      return index
     }
   }
-  state.places.set(value, at)
-  return at
-}
-
-function isValid(state: SelectState, items: readonly ListboxItem[], value: string, frame: number) {
-  return indexOf(state, items, value, frame) >= 0
-}
-
-function labelOf(state: SelectState, items: readonly ListboxItem[], value: string, frame: number) {
-  const at = indexOf(state, items, value, frame)
-  const item = at < 0 ? undefined : items[at]
-  return item ? item.label || item.value : ""
-}
-
-function currentOf(state: SelectState, props: SelectProps, frame: number) {
-  const items = itemsOf(props)
-  const highlighted = state.highlighted.get()
-  if (isValid(state, items, highlighted, frame)) {
-    return highlighted
-  }
-  const chosen = state.value.get()
-  if (isValid(state, items, chosen, frame)) {
-    return chosen
-  }
-  return items[0]?.value || ""
-}
-
-/** The item the keys are on, read from the items as they are now: keys see an edit in place. */
-function currentNow(state: SelectState, items: readonly ListboxItem[]) {
-  const highlighted = state.highlighted.get()
-  if (items.some((item) => item.value === highlighted)) {
-    return highlighted
-  }
-  const chosen = state.value.get()
-  if (items.some((item) => item.value === chosen)) {
-    return chosen
-  }
-  return items[0]?.value || ""
+  return -1
 }
 
 function createSelect() {
@@ -149,34 +90,103 @@ function createSelect() {
         context.props().defaultHighlighted ?? context.props().defaultValue ?? "",
         (props, value, details) => props.onHighlight?.(value, details),
       ),
-      /** The first row in view while the list is open. */
-      offset: 0,
-      frame: -1,
-      items: undefined as readonly ListboxItem[] | undefined,
-      places: new Map<string, number>(),
     }),
     api: (context, state) => {
-      const navigation = createNavigationState({
-        loop: () => context.props().loop ?? true,
-      })
       const typeahead = createTypeaheadState()
       function items() {
         return itemsOf(context.props())
       }
-      function current() {
-        return currentNow(state, items())
+      // A hole in the items is no item: the keys move past it, and drawing one would put the chosen
+      // mark on an empty row. Its label is empty, which no typed query matches.
+      function entryAt(index: number) {
+        return items()[index]
       }
+      // Where the values a frame asks about sit, worked out once each: a frame asks for the chosen
+      // value and the item the keys are on, not once per row. One frame's answers, dropped when
+      // the frame or the items change, so an edit made in place is seen.
+      let placesAt = -1
+      const placeValues: string[] = []
+      const placeIndexes: number[] = []
+      function position(entry: string) {
+        const generation = context.generation()
+        if (generation !== placesAt) {
+          placesAt = generation
+          placeValues.length = 0
+          placeIndexes.length = 0
+        }
+        for (let index = 0; index < placeValues.length; index++) {
+          if (placeValues[index] === entry) {
+            return placeIndexes[index] ?? -1
+          }
+        }
+        const at = positionOf(items(), entry)
+        if (placeValues.length < 8) {
+          placeValues.push(entry)
+          placeIndexes.push(at)
+        }
+        return at
+      }
+      // The values in hand, filled in place: a key over a long list allocates nothing.
+      const valueList: string[] = []
+      function values() {
+        const list = items()
+        if (valueList.length !== list.length) {
+          valueList.length = list.length
+        }
+        for (let index = 0; index < list.length; index++) {
+          valueList[index] = list[index]?.value ?? ""
+        }
+        return valueList
+      }
+      const source: ListSource = {
+        rowCount: () => items().length,
+        values,
+        has: (entry) => position(entry) >= 0,
+        isDisabled: () => false,
+        labelOf: (label) => {
+          const at = position(label)
+          return at < 0 ? label : items()[at]?.label || label
+        },
+        rowIndexOf: (row) => position(row),
+        valueAt: (index) => entryAt(index)?.value ?? "",
+        labelAt: (index) => {
+          const entry = entryAt(index)
+          return entry ? entry.label || entry.value : ""
+        },
+        rowDisabled: (index) => !entryAt(index),
+      }
+      const list = createList({
+        source,
+        highlighted: state.highlighted,
+        selected: () => {
+          const chosen = state.value.get()
+          return chosen ? [chosen] : NO_VALUES
+        },
+        hasSelected: (chosen) => state.value.get() === chosen,
+        selectionMode: () => "single",
+        typeahead: () => typeahead,
+        typeaheadEnabled: () => context.props().typeahead !== false,
+        loop: () => context.props().loop ?? true,
+        spaceSelects: () => context.props().spaceSelects !== false,
+        disabled: () => context.props().disabled === true,
+        // Enter or Space on an item the list has, on its own: Escape closes before navigation.
+        onKey: (key) =>
+          key.name === "escape" && !key.ctrl && !key.alt ? closeList("escape-key", key) : false,
+        onItemPress: (next, key) =>
+          key !== null && (key.ctrl || key.alt || key.shift) ? false : select(next, key),
+        generation: () => context.generation(),
+      })
       function value() {
         const chosen = state.value.get()
-        return items().some((item) => item.value === chosen) ? chosen : ""
+        return positionOf(items(), chosen) >= 0 ? chosen : ""
       }
       /** The chosen value the frame drew, and the item its keys were on: one lookup a frame. */
       function drawnValue() {
         const chosen = state.value.get()
-        return isValid(state, items(), chosen, context.generation()) ? chosen : ""
+        return chosen && source.has(chosen) ? chosen : ""
       }
       function drawnCurrent() {
-        return currentOf(state, context.props(), context.generation())
+        return list.current()
       }
       function openList(key: Key | null = null) {
         if (context.props().disabled === true) {
@@ -203,6 +213,8 @@ function createSelect() {
         if (context.props().disabled === true) {
           return false
         }
+        // A key reads the items as they are now, even one edited in place since the last draw.
+        placesAt = -1
         const plain = !key.ctrl && !key.alt && !key.shift
         if (!state.open.get()) {
           const space =
@@ -210,52 +222,15 @@ function createSelect() {
           const opens = key.alone && plain && (key.name === "enter" || key.name === "down" || space)
           return opens ? openList(key) : false
         }
-        // Navigation and typeahead read the items themselves, so an edit anywhere
-        // in an array changed in place is seen on the next key.
-        const all = items()
-        const at = current()
-        const from = all.findIndex((item) => item.value === at)
-        const index = navigationMoveIndex(navigation, all.length, from, key)
-        const moved = index === null ? null : (all[index]?.value ?? null)
-        if (moved !== null) {
-          state.highlighted.set(moved, "list-navigation", key)
-          return true
-        }
-        if (context.props().typeahead !== false) {
-          const found = typeaheadFindIndex(
-            typeahead,
-            all.length,
-            (position) => {
-              const item = all[position]
-              return item ? item.label || item.value : ""
-            },
-            from,
-            key,
-          )
-          if (found !== null) {
-            const next = all[found]?.value
-            if (next !== undefined) {
-              state.highlighted.set(next, "list-navigation", key)
-              return true
-            }
-          }
-        }
-        if (key.name === "escape") {
-          return closeList("escape-key", key)
-        }
-        const space =
-          context.props().spaceSelects !== false && key.name === "char" && key.text === " "
-        if ((key.name === "enter" || space) && key.alone && plain && at) {
-          return select(at, key)
-        }
-        return false
+        return list.keys(key)
       }
       return {
         items,
+        list,
         /** The chosen value, or "" when there is none. */
         value,
         /** The item the keys are on. */
-        current,
+        current: () => list.current(),
         /** The chosen value and the current item as the frame drew them, one lookup a frame. */
         drawnValue,
         drawnCurrent,
@@ -296,7 +271,7 @@ function createSelect() {
           if (root.props.disabled === true) {
             return "it is disabled"
           }
-          if (!root.api.items().some((item) => item.value === value)) {
+          if (positionOf(root.api.items(), value) < 0) {
             return `no item "${value}"`
           }
           root.api.select(value)
@@ -304,7 +279,7 @@ function createSelect() {
         },
         highlight: (args) => {
           const value = args[0] ?? ""
-          if (!root.api.items().some((item) => item.value === value)) {
+          if (positionOf(root.api.items(), value) < 0) {
             return `no item "${value}"`
           }
           root.api.highlight(value)
@@ -360,7 +335,7 @@ function createSelect() {
           }
           // A body that draws no Items keeps the old click on a row by its position.
           const items = itemsOf(part.props)
-          const item = items[part.state.offset + mouse.y - part.rect.y - 1]
+          const item = items[part.api.list.offset() + mouse.y - part.rect.y - 1]
           if (!item) {
             return false
           }
@@ -375,11 +350,10 @@ function createSelect() {
         const theme = part.theme
         const disabled = part.props.disabled === true
         const items = itemsOf(part.props)
-        const frame = part.frame.generation
         const chosen = part.api.drawnValue()
         const open = !disabled && part.state.open.get()
         const shown = chosen
-          ? labelOf(part.state, items, chosen, frame)
+          ? (part.api.list.source.labelOf(chosen) ?? "")
           : (part.props.placeholder ?? "")
         const label = part.props.label ? `${part.props.label}: ` : ""
         const columns = Math.max(0, part.rect.columns)
@@ -402,17 +376,13 @@ function createSelect() {
           return
         }
         const rows = Math.max(0, part.rect.rows - 1)
-        const at = part.api.drawnCurrent()
-        const index = Math.max(0, indexOf(part.state, items, at, frame))
-        const offset = scrollIntoView(part.state.offset, index, rows, items.length)
-        part.state.offset = offset
+        const offset = part.api.list.settle(rows)
         for (let row = 0; row < rows && offset + row < items.length; row++) {
-          Item(
-            part,
-            { x: part.rect.x, y: part.rect.y + 1 + row, columns, rows: 1 },
-            null,
-            items[offset + row],
-          )
+          const item = items[offset + row]
+          if (!item) {
+            continue
+          }
+          Item(part, { x: part.rect.x, y: part.rect.y + 1 + row, columns, rows: 1 }, null, item)
         }
       }
       return { Root, Content: skippable(live, off), Item }

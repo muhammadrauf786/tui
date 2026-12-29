@@ -1,9 +1,9 @@
 import { text } from "../app/frame.ts"
 import { focusStyle, instanceStyle, mergeStyles } from "../app/theme.ts"
-import { createNavigationState, navigationMoveIndex } from "../behaviors/list-navigation.ts"
-import { scrollIntoView } from "../behaviors/scroll.ts"
+import { createList, createListSource } from "../behaviors/list.ts"
 import type { ListKeysProps } from "../behaviors/list-keys.ts"
-import { createTypeaheadState, typeaheadFind } from "../behaviors/typeahead.ts"
+import { createSelection } from "../behaviors/selection.ts"
+import { createTypeaheadState } from "../behaviors/typeahead.ts"
 import type { StyleInput } from "../cells/style.ts"
 import {
   type ChangeDetails,
@@ -58,94 +58,61 @@ function createRadioGroup() {
         context.props().defaultHighlighted ?? context.props().defaultValue ?? "",
         (props, value, details) => props.onHighlight?.(value, details),
       ),
-      /** The first row in view. */
-      offset: 0,
     }),
     api: (context, state) => {
-      const navigation = createNavigationState({
-        orientation: "both",
-        loop: () => context.props().loop ?? true,
-      })
       const typeahead = createTypeaheadState()
       function items() {
         return context.props().items ?? NO_ITEMS
       }
-      function values() {
-        return items().map((item) => item.value)
+      // The chosen value as the list behaviors read a selection, filled in place: a draw that
+      // asks for the row the keys are on allocates nothing.
+      const chosen: string[] = []
+      function selectedValues() {
+        const value = state.value.get()
+        if (value) {
+          chosen.length = 1
+          chosen[0] = value
+        } else {
+          chosen.length = 0
+        }
+        return chosen
       }
-      function labelOf(value: string) {
-        const item = items().find((candidate) => candidate.value === value)
-        return item ? item.label || item.value : value
-      }
-      /** The highlighted item, or the chosen one when none is. */
-      function current() {
-        return state.highlighted.get() || state.value.get() || items()[0]?.value || ""
-      }
-      function choose(value: string, key: Key | null) {
-        if (context.props().disabled === true) {
-          return false
-        }
-        const reason = key ? "item-press" : "imperative"
-        state.highlighted.set(value, reason, key)
-        return state.value.set(value, reason, key)
-      }
-      /** Moves the highlight and chooses the item, as a radio group does. */
-      function moveTo(value: string, key: Key) {
-        if (!state.highlighted.set(value, "list-navigation", key)) {
-          return
-        }
-        state.value.set(value, "list-navigation", key)
-      }
-      function navigate(key: Key) {
-        if (context.props().disabled === true) {
-          return false
-        }
-        if (key.ctrl && (key.name === "left" || key.name === "right")) {
-          return false
-        }
-        const all = items()
-        const at = current()
-        // Navigation reads the items themselves, so an edit anywhere in an array
-        // changed in place is seen on the next key, however long the group is.
-        const index = navigationMoveIndex(
-          navigation,
-          all.length,
-          all.findIndex((item) => item.value === at),
-          key,
-        )
-        if (index !== null) {
-          const moved = all[index]?.value
-          if (moved !== undefined) {
-            moveTo(moved, key)
-            return true
-          }
-        }
-        if (context.props().typeahead !== false) {
-          const found = typeaheadFind(typeahead, values(), labelOf, at, key)
-          if (found !== null) {
-            moveTo(found, key)
-            return true
-          }
-        }
-        const plain = !key.ctrl && !key.alt && !key.shift
-        const space =
-          context.props().spaceSelects !== false && key.name === "char" && key.text === " " && plain
-        if ((space || (key.name === "enter" && plain)) && key.alone && at) {
-          choose(at, key)
-          return true
-        }
-        return false
-      }
+      const list = createList({
+        source: createListSource(() => context.props().items ?? NO_ITEMS),
+        highlighted: state.highlighted,
+        selected: selectedValues,
+        hasSelected: (value) => state.value.get() === value,
+        setSelected: (next, reason, key) => {
+          const value = next[0] ?? ""
+          const was = state.value.get()
+          return value === was ? false : state.value.set(value, reason, key)
+        },
+        selectionMode: () => "single",
+        activation: () => "automatic",
+        selection: (options) => createSelection(options),
+        orientation: () => "both",
+        typeahead: () => typeahead,
+        typeaheadEnabled: () => context.props().typeahead !== false,
+        loop: () => context.props().loop ?? true,
+        spaceSelects: () => context.props().spaceSelects !== false,
+        generation: () => context.generation(),
+        disabled: () => context.props().disabled === true,
+      })
       return {
         items,
-        values,
-        current,
+        list,
+        /** The values of its items, in drawing order. */
+        values: () => list.source.values(),
+        /** The item the keys are on: the highlighted one, the chosen one, or the first. */
+        current: () => list.current(),
         /** Chooses an item. */
-        select: (value: string, key: Key | null = null) => choose(value, key),
+        select: (value: string, key: Key | null = null) => list.select(value, key),
         /** Moves the highlight to an item. */
-        highlight: (value: string) => state.highlighted.set(value, "imperative", null),
+        highlight: (value: string) => list.highlight(value),
         /** What a key does in the group, as `Content` does with it. True when it did something. */
-        navigate,
+        navigate: (key: Key) =>
+          // Ctrl and an arrow move by a word or the app's own binding, not the group's highlight.
+          key.ctrl && (key.name === "left" || key.name === "right") ? false : list.keys(key),
       }
     },
     agent: (root) => ({
@@ -190,7 +157,7 @@ function createRadioGroup() {
             : chosen
         },
         press: (item, key) => {
-          item.api.select(item.value, key)
+          item.api.list.pick(item.value, key)
         },
         draw: (item) => {
           const theme = item.theme
@@ -235,11 +202,11 @@ function createRadioGroup() {
             return false
           }
           // A body that draws no Items keeps the old click on a row by its position.
-          const item = part.api.items()[part.state.offset + mouse.y - part.rect.y]
+          const item = part.api.items()[part.api.list.offset() + mouse.y - part.rect.y]
           if (!item) {
             return false
           }
-          part.api.select(item.value, key)
+          part.api.list.pick(item.value, key)
           return true
         },
         draw: (part) => drawRadioGroup(part),
@@ -248,14 +215,8 @@ function createRadioGroup() {
       type RadioGroupPart = Parameters<typeof live>[0]
       function drawRadioGroup(part: RadioGroupPart) {
         const items = part.api.items()
-        const at = part.api.current()
-        const index = Math.max(
-          0,
-          items.findIndex((item) => item.value === at),
-        )
         const { x, y, columns, rows } = part.rect
-        const offset = scrollIntoView(part.state.offset, index, rows, items.length)
-        part.state.offset = offset
+        const offset = part.api.list.settle(rows)
         for (let row = 0; row < rows && offset + row < items.length; row++) {
           Item(part, { x, y: y + row, columns, rows: 1 }, null, items[offset + row])
         }

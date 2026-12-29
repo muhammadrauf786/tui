@@ -1,6 +1,13 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { createInputHistory, type Key, type KeyName } from "../src/index.ts"
+import {
+  createInputHistory,
+  createTestApp,
+  Input,
+  type Key,
+  type KeyName,
+  Textarea,
+} from "../src/index.ts"
 
 function key(
   name: KeyName,
@@ -113,4 +120,140 @@ test("reset forgets the position and keeps a new draft", () => {
   run.history.reset()
   run.history.keys(key("up"))
   assert.equal(run.value, "third", "Up starts again at the newest entry")
+})
+
+test("an input walks its history with Up and Down, and keeps the draft after the newest", () => {
+  const app = createTestApp({
+    columns: 20,
+    rows: 1,
+    view: (frame) =>
+      Input.Root(frame, { id: "cmd", history: ["one", "two", "three"] }, (root) =>
+        Input.Field(root, frame.rect),
+      ),
+  })
+  app.type("draft")
+  app.press("up")
+  assert.equal(app.screen()[0].trimEnd(), "three")
+  app.press("up")
+  assert.equal(app.screen()[0].trimEnd(), "two")
+  app.press("up")
+  app.press("up")
+  assert.equal(app.screen()[0].trimEnd(), "one", "the oldest entry stays")
+  app.press("down")
+  assert.equal(app.screen()[0].trimEnd(), "two")
+  app.press("down")
+  app.press("down")
+  assert.equal(app.screen()[0].trimEnd(), "draft", "past the newest, the draft comes back")
+})
+
+test("a textarea takes Up for its own rows and recalls only at the first one", () => {
+  let value = ""
+  const app = createTestApp({
+    columns: 10,
+    rows: 3,
+    view: (frame) =>
+      Textarea.Root(
+        frame,
+        { id: "note", history: ["alpha", "beta"], onValueChange: (next) => (value = next) },
+        (root) => Textarea.Field(root, frame.rect),
+      ),
+  })
+  app.type("ab")
+  app.press("enter")
+  app.type("cd")
+  assert.deepEqual(app.screen(), ["ab", "cd", ""])
+  app.press("up")
+  assert.equal(value, "ab\ncd", "up moves the caret while a row is above it")
+  app.press("up")
+  assert.equal(value, "beta", "up at the first row recalls the newest entry")
+  assert.deepEqual(app.screen(), ["beta", "", ""])
+})
+
+test("a range selected in the field keeps Up and Down, and Enter starts the walk over", () => {
+  const submitted: string[] = []
+  const app = createTestApp({
+    columns: 20,
+    rows: 1,
+    view: (frame) =>
+      Input.Root(
+        frame,
+        {
+          id: "cmd",
+          selectable: true,
+          history: ["one", "two"],
+          onSubmit: (value) => submitted.push(value),
+        },
+        (root) => Input.Field(root, frame.rect),
+      ),
+  })
+  app.type("typed")
+  app.press("shift+left")
+  app.press("up")
+  assert.equal(app.screen()[0].trimEnd(), "typed", "the selection kept the key")
+  app.press("right")
+  app.press("up")
+  assert.equal(app.screen()[0].trimEnd(), "two")
+  app.press("enter")
+  assert.deepEqual(submitted, ["two"])
+  app.press("up")
+  assert.equal(app.screen()[0].trimEnd(), "two", "a submit starts the walk at the newest entry")
+})
+
+test("submitting through the api starts the next walk at the newest entry", () => {
+  let api: { submit: () => boolean } | undefined
+  const submitted: string[] = []
+  const app = createTestApp({
+    columns: 20,
+    rows: 1,
+    view: (frame) =>
+      Input.Root(
+        frame,
+        { id: "cmd", history: ["one", "two"], onSubmit: (value) => submitted.push(value) },
+        (root) => {
+          api = root.api
+          return Input.Field(root, frame.rect)
+        },
+      ),
+  })
+  app.press("up")
+  app.press("up")
+  assert.equal(app.screen()[0].trimEnd(), "one")
+  api?.submit()
+  assert.deepEqual(submitted, ["one"])
+  app.press("up")
+  assert.equal(app.screen()[0].trimEnd(), "two", "the walk starts over at the newest entry")
+})
+
+test("a recalled entry is cut to the field's maxLength", () => {
+  const app = createTestApp({
+    columns: 20,
+    rows: 1,
+    view: (frame) =>
+      Input.Root(frame, { id: "cmd", history: ["a rather long command"], maxLength: 5 }, (root) =>
+        Input.Field(root, frame.rect),
+      ),
+  })
+  app.press("up")
+  assert.equal(app.screen()[0].trimEnd(), "a rat")
+})
+
+test("a recall reports the key that asked for it", () => {
+  const details: string[] = []
+  const app = createTestApp({
+    columns: 20,
+    rows: 1,
+    view: (frame) =>
+      Input.Root(
+        frame,
+        {
+          id: "cmd",
+          history: ["one"],
+          onValueChange: (_value, next) =>
+            details.push(`${next.reason}:${next.source}:${next.key?.name ?? "none"}`),
+        },
+        (root) => Input.Field(root, frame.rect),
+      ),
+  })
+  app.press("up")
+  assert.deepEqual(details, ["history-recall:keyboard:up"])
 })

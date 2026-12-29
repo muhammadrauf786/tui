@@ -4,7 +4,7 @@ description: Compose a collection, a highlight, selection, typeahead, navigation
 type: reference
 ---
 
-`createList` is the engine behind list-like components. It reads the rows a source hands it, such as a `createCollection`, keeps a highlight, and handles the arrows, Home and End, the page keys, and the wheel. Selection and typeahead are opt-in: pass `createSelection` and a typeahead built from `createTypeaheadState` when the list selects, types ahead, or both, and they add Enter and Space, Shift ranges, Ctrl+A, clicks, and typed letters. It changes the caller's state and draws nothing, so the caller decides the rows and their look.
+`createList` is the engine behind list-like components. It reads the rows a source hands it, such as a `createCollection` or a `createListSource` over items that carry a label, keeps a highlight, and handles the arrows, Home and End, the page keys, and the wheel. Selection and typeahead are opt-in: pass `createSelection` and a typeahead built from `createTypeaheadState` when the list selects, types ahead, or both, and they add Enter and Space, Shift ranges, Ctrl+A, clicks, and typed letters. It changes the caller's state and draws nothing, so the caller decides the rows and their look.
 
 ```ts
 import {
@@ -78,6 +78,8 @@ runApp({
 | `activation()`    | `"automatic"` selects as the keys move; `"manual"` (default) waits for Enter or Space.              |
 | `orientation()`   | `"vertical"` (default), `"horizontal"`, or `"both"`.                                                |
 | `loop()`          | Whether moving past an end wraps. False unless set.                                                 |
+| `current()`       | The row the keys are on, when the component reads it its own way.                                   |
+| `generation()`    | The frame's counter, so a draw that asks for that row once per row works it out once.               |
 | `selection`       | Builds the selection, such as `createSelection`. Nothing selects when unset.                        |
 | `typeahead`       | Builds the typeahead's memory, such as `createTypeaheadState`. Typed letters do nothing when unset. |
 | `spaceSelects()`  | Whether Space picks. True unless set.                                                               |
@@ -123,6 +125,8 @@ A component that needs less than the whole engine composes the same parts `creat
 
 `createListViewState()` is the five fields `listSettle` keeps between frames, and `createNavigationState` and `createTypeaheadState` are what `listKeys` reads.
 
+`createListSource(items)` is a `ListSource` over items with a `value`, a `label`, and an optional `disabled` flag. It reads the items in hand on every call, so an edit anywhere in an array changed in place reaches the next key, and it fills its values array in place, so a key over a long list allocates nothing. A source can also answer by row index, with `valueAt`, `labelAt`, and `rowDisabled`: then the keys and typed letters read a row or two instead of building the values array.
+
 ## Built-in components
 
-`Tree` draws its visible rows through `listResolved`, `listKeys`, `listSettle`, and `listWheel`, and `Table` reads its rows the same way. `Listbox`, `Select`, `RadioGroup`, and `CheckboxGroup` keep their own copies of this logic until their own change lands, and `Dialog` moves onto `createDismiss` and `createFocusTrap` next.
+`Tree` and `Table` draw their rows through `listResolved`, `listKeys`, `listSettle`, and `listWheel`, and `Listbox`, `Select`, `RadioGroup`, and `CheckboxGroup` run on `createList`: each one reads its items through a source and keeps only its own state and drawing. `Dialog` moves onto `createDismiss` and `createFocusTrap` next.

@@ -12,6 +12,7 @@ import {
   Input,
   Listbox,
   ScrollArea,
+  Slider,
   split,
   Table,
   Tabs,
@@ -574,4 +575,50 @@ test("a press on a second part cancels the capture the first holds", () => {
   app.input(release(13, 1))
   assert.deepEqual(first, [], "the replaced capture gets no report")
   assert.deepEqual(second, ["drag 13,1", "release 13,1"])
+})
+
+test("a slider follows a drag past its own rect until the release", () => {
+  const values: number[] = []
+  const app = createTestApp({
+    mouse: true,
+    columns: 20,
+    rows: 2,
+    view: (frame) =>
+      Slider.Root(frame, { id: "level", onValueChange: (value) => values.push(value) }, (root) =>
+        Slider.Content(root, { x: 0, y: 0, columns: 10, rows: 1 }),
+      ),
+  })
+  app.input(press(0, 0))
+  app.input(drag(5, 0))
+  const inside = values.at(-1) ?? -1
+  assert.ok(inside > 0 && inside < 100, `a drag on the track sets ${inside}`)
+  app.input(drag(15, 1))
+  app.input(release(15, 1))
+  assert.equal(values.at(-1), 100, "the pointer keeps setting the value outside the rect")
+})
+
+test("a slider disabled partway through a drag stops following the pointer", () => {
+  const values: number[] = []
+  let disabled = false
+  const app = createTestApp({
+    mouse: true,
+    columns: 20,
+    rows: 2,
+    view: (frame) =>
+      Slider.Root(
+        frame,
+        { id: "level", disabled, onValueChange: (value) => values.push(value) },
+        (root) => Slider.Content(root, { x: 0, y: 0, columns: 10, rows: 1 }),
+      ),
+  })
+  app.input(press(0, 0))
+  app.input(drag(3, 0))
+  const before = values.at(-1) ?? -1
+  assert.ok(before > 0, `a drag on the track sets ${before}`)
+  disabled = true
+  app.frame.redraw()
+  app.settle()
+  app.input(drag(9, 0))
+  app.input(release(9, 0))
+  assert.equal(values.at(-1), before, "a disabled slider takes no more moves")
 })

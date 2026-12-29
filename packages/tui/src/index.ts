@@ -190,6 +190,7 @@ export { createInputHistory, type InputHistoryOptions } from "./behaviors/input-
 // list
 export {
   createList,
+  createListSource,
   createListViewState,
   listCurrent,
   listHighlight,
@@ -198,6 +199,7 @@ export {
   listSettle,
   listWheel,
   type ListBehaviorOptions,
+  type ListEntry,
   type ListKeyHooks,
   type ListSource,
   type ListViewState,
@@ -229,6 +231,7 @@ export {
   cellOfValue,
   createRange,
   fractionOfValue,
+  rangeKey,
   snapToStep,
   stepValue,
   valueAtCellValue,
@@ -296,6 +299,7 @@ export { Input, type InputProps } from "./components/input.ts"
 export { Listbox, type ListboxItem, type ListboxProps } from "./components/listbox.ts"
 export { ScrollArea, type ScrollAreaProps } from "./components/scroll-area.ts"
 export { Textarea, type TextareaProps } from "./components/textarea.ts"
+export { type TextMark } from "./components/text-marks.ts"
 export {
   createMarkdown,
   drawLines,

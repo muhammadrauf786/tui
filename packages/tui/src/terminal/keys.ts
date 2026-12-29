@@ -28,6 +28,7 @@ type KeyName =
   | "f10"
   | "f11"
   | "f12"
+  | "copy"
   | "paste"
   | "reply"
   | "shift"
@@ -77,6 +78,7 @@ interface Mouse {
 
 /**
  * A key from the terminal. `paste` is a whole bracketed paste, as text, which never acts as keys.
+ * `copy` is Cmd+C when the terminal passes it on.
  * `reply` is the terminal's answer to a question asked of it. With `keyEvents`, `shift`, `ctrl`
  * and `alt` come as keys of their own, and `focus` and `blur` say the window got or lost the focus.
  * @experimental
@@ -218,7 +220,11 @@ function fromCodePoint(
   typed = "",
 ): Key {
   if (code === 13) {
-    return modifiers > 1 ? newlineKey(modifiers, "cr", event) : key("enter", "", 1, event)
+    // Only Shift, Alt or Ctrl turn Enter into a newline: the lock bits, which the protocol also
+    // sets, leave it the Enter key.
+    return ((modifiers - 1) & 7) !== 0
+      ? newlineKey(modifiers, "cr", event)
+      : key("enter", "", 1, event)
   }
   if (code === 9) {
     return key("tab", "", modifiers, event)
@@ -275,7 +281,7 @@ function codeKey(parts: string[], modifiers: number, event: KeyEvent): Key | nul
   }
   // With Super, Hyper or Meta held, as Cmd is, the key is the system's, never text.
   if ((modifiers - 1) & 56) {
-    return null
+    return code === 99 && ((modifiers - 1) & 63) === 8 ? key("copy", "", modifiers, event) : null
   }
   if (code >= 57399 && code < 57399 + KEYPAD_TEXT.length) {
     return key("char", KEYPAD_TEXT[code - 57399] ?? "", modifiers, event)
@@ -284,7 +290,14 @@ function codeKey(parts: string[], modifiers: number, event: KeyEvent): Key | nul
   if (keypad) {
     return key(keypad, "", modifiers, event)
   }
-  if ((code >= PRIVATE_START && code <= PRIVATE_END) || code > 0x10ffff) {
+  // A character a key can't have: a missing field, zero, a surrogate, or the kitty protocol's
+  // private use area. Skip the sequence as an unknown one rather than typing a broken character.
+  if (
+    code <= 0 ||
+    code > 0x10ffff ||
+    (code >= 0xd800 && code <= 0xdfff) ||
+    (code >= PRIVATE_START && code <= PRIVATE_END)
+  ) {
     return null
   }
   const typed = parts[2]
@@ -292,7 +305,12 @@ function codeKey(parts: string[], modifiers: number, event: KeyEvent): Key | nul
   if (typed) {
     for (const unit of typed.split(":")) {
       const point = parseInt(unit, 10)
-      if (point > 0x1f && point <= 0x10ffff && (point < PRIVATE_START || point > PRIVATE_END)) {
+      if (
+        point > 0x1f &&
+        point <= 0x10ffff &&
+        (point < 0xd800 || point > 0xdfff) &&
+        (point < PRIVATE_START || point > PRIVATE_END)
+      ) {
         text += String.fromCodePoint(point)
       }
     }
@@ -669,8 +687,9 @@ function createKeyReader(options: KeyReaderOptions = {}) {
       // A held Esc, Alt+Escape or SS3 introducer is a key of its own when nothing else was typed.
       heldAlone = typed === 0
     }
-    if (held && heldDelay === 0) {
-      // A delay of zero has no deadline to wait for: what the read held back comes with it.
+    if ((held && heldDelay === 0) || (discarding && sequenceDelay === 0)) {
+      // A delay of zero has no deadline to wait for: what the read held back, and the reply it
+      // was dropping, come with it.
       for (const item of flush()) {
         keys.push(item)
       }
@@ -740,13 +759,17 @@ function createKeyReader(options: KeyReaderOptions = {}) {
 /** @experimental */
 type KeyReader = ReturnType<typeof createKeyReader>
 
+function shortcutParts(shortcut: string) {
+  return shortcut === "cmd+c" ? ["copy"] : shortcut.split("+")
+}
+
 /**
  * A shortcut like `"ctrl+k"`, `"alt+enter"`, `"shift+tab"` or `"ctrl+space"`, matched against a
  * key. The space bar is `"space"`.
  * @experimental
  */
 function matchesShortcut(item: Key, shortcut: string) {
-  const parts = shortcut.toLowerCase().split("+")
+  const parts = shortcutParts(shortcut.toLowerCase())
   const name = parts[parts.length - 1]
   const wants = (modifier: string) => parts.includes(modifier)
   if (wants("ctrl") !== item.ctrl || wants("alt") !== item.alt || wants("shift") !== item.shift) {
@@ -769,4 +792,5 @@ export {
   type Mouse,
   type MouseAction,
   type MouseButton,
+  shortcutParts,
 }
