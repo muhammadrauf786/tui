@@ -1,14 +1,9 @@
 import { text } from "../app/frame.ts"
 import { focusStyle, instanceStyle, mergeStyles } from "../app/theme.ts"
-import { createNavigationState, navigationMoveIndex } from "../behaviors/list-navigation.ts"
-import { scrollIntoView } from "../behaviors/scroll.ts"
+import { createList, createListSource } from "../behaviors/list.ts"
 import type { ListKeysProps } from "../behaviors/list-keys.ts"
-import {
-  createSelectionState,
-  selectionToggle,
-  type SelectionOptions,
-} from "../behaviors/selection.ts"
-import { createTypeaheadState, typeaheadFindIndex } from "../behaviors/typeahead.ts"
+import { createSelection } from "../behaviors/selection.ts"
+import { createTypeaheadState } from "../behaviors/typeahead.ts"
 import type { StyleInput } from "../cells/style.ts"
 import {
   type ChangeDetails,
@@ -62,118 +57,61 @@ function createCheckboxGroup() {
         context.props().defaultHighlighted ?? "",
         (props, value, details) => props.onHighlight?.(value, details),
       ),
-      /** The first row in view. */
-      offset: 0,
     }),
     api: (context, state) => {
-      const navigation = createNavigationState({ loop: context.props().loop ?? true })
       const typeahead = createTypeaheadState()
       function items() {
         return context.props().items ?? NO_ITEMS
       }
-      function values() {
-        return items().map((item) => item.value)
-      }
-      /** An item's label, which typeahead matches, by its index in the items in hand. */
-      function labelAt(index: number) {
-        const item = items()[index]
-        return item ? item.label || item.value : ""
-      }
-      function current() {
-        return state.highlighted.get() || items()[0]?.value || ""
-      }
       function checked(value: string) {
         return state.value.get().includes(value)
       }
-      const selectionOptions: SelectionOptions = {
-        mode: () => "multiple",
-        values,
-        selected: () => state.value.get(),
-        has: checked,
-        set: (next, reason, key) => state.value.set(next, reason, key),
-        current,
-      }
-      const selection = createSelectionState()
-      /** Checks an unchecked item and unchecks a checked one, keeping the items' order. */
-      function toggle(value: string, key: Key | null) {
-        if (context.props().disabled === true) {
-          return false
-        }
-        return selectionToggle(selection, selectionOptions, value, key)
-      }
       function submit(key: Key | null) {
-        if (context.props().disabled === true) {
-          return false
-        }
         const done = context.props().onSubmit
-        if (!done) {
+        if (context.props().disabled === true || !done) {
           return false
         }
         done(state.value.get(), key)
         return true
       }
-      function navigate(key: Key) {
-        if (context.props().disabled === true) {
-          return false
-        }
-        const all = items()
-        const at = current()
-        // Navigation reads the items themselves, so an edit anywhere in an array
-        // changed in place is seen on the next key, however long the group is.
-        const index = all.findIndex((item) => item.value === at)
-        const moved = navigationMoveIndex(navigation, all.length, index, key)
-        if (moved !== null) {
-          const movedValue = all[moved]?.value
-          if (movedValue !== undefined) {
-            state.highlighted.set(movedValue, "list-navigation", key)
-            return true
-          }
-        }
-        const space =
-          context.props().spaceSelects !== false &&
-          key.name === "char" &&
-          key.text === " " &&
-          !key.ctrl &&
-          !key.alt
-        if (space && key.alone && at) {
-          toggle(at, key)
-          return true
-        }
-        if (key.name === "enter" && key.alone && !key.ctrl && !key.alt && !key.shift) {
-          if (!submit(key) && at) {
-            toggle(at, key)
-          }
-          return true
-        }
-        if (context.props().typeahead !== false) {
-          const found = typeaheadFindIndex(typeahead, all.length, labelAt, index, key)
-          const foundValue = found === null ? undefined : all[found]?.value
-          if (foundValue !== undefined) {
-            state.highlighted.set(foundValue, "list-navigation", key)
-            return true
-          }
-        }
-        return false
-      }
+      const list = createList({
+        source: createListSource(items),
+        highlighted: state.highlighted,
+        selected: () => state.value.get(),
+        hasSelected: checked,
+        setSelected: (next, reason, key) => state.value.set(next, reason, key),
+        selectionMode: () => "multiple",
+        selection: (options) => createSelection(options),
+        typeahead: () => (context.props().typeahead === false ? null : typeahead),
+        loop: () => context.props().loop ?? true,
+        spaceSelects: () => context.props().spaceSelects !== false,
+        generation: () => context.generation(),
+        disabled: () => context.props().disabled === true,
+        // The keys start on the first item, whether or not one is checked.
+        current: () => state.highlighted.get() || list.source.valueAt?.(0) || "",
+        onEnter: (value, key) => submit(key),
+      })
       return {
         items,
-        current,
+        list,
+        /** The item the keys are on. */
+        current: () => list.current(),
         /** Whether an item is checked. */
         checked,
         /** Checks or unchecks an item. */
-        toggle,
+        toggle: (value: string, key: Key | null) => list.toggle(value, key),
         /** Moves the highlight to an item. */
-        highlight: (value: string) => state.highlighted.set(value, "imperative", null),
+        highlight: (value: string) => list.highlight(value),
         /** Calls `onSubmit` with what's checked, as Enter does. False when there's no `onSubmit`. */
         submit: () => submit(null),
         /** What a key does in the list, as `Content` does with it. True when it did something. */
-        navigate,
+        navigate: (key: Key) => list.keys(key),
       }
     },
     agent: (root) => ({
       state: {
         value: root.state.value.get(),
-        highlighted: root.api.current(),
+        highlighted: root.api.list.current(),
         disabled: root.props.disabled === true,
       },
       items: root.api.items(),
@@ -205,7 +143,7 @@ function createCheckboxGroup() {
           if (item.props.disabled === true) {
             return mergeStyles(chosen, theme.disabled)
           }
-          return item.api.current() === item.value && item.focusWithin
+          return item.api.list.current() === item.value && item.focusWithin
             ? focusStyle(chosen, theme.highlight)
             : chosen
         },
@@ -213,8 +151,7 @@ function createCheckboxGroup() {
           if (item.props.disabled === true) {
             return
           }
-          item.state.highlighted.set(item.value, key ? "item-press" : "imperative", key)
-          item.api.toggle(item.value, key)
+          item.api.list.pick(item.value, key)
         },
         draw: (item) => {
           const theme = item.theme
@@ -224,7 +161,7 @@ function createCheckboxGroup() {
             item.props.disabled === true ? theme.disabled : on ? theme.primary : theme.muted
           // The mark takes the focus highlight too, so off or muted text is never drawn dim on it.
           const markRole =
-            item.api.current() === item.value && item.focusWithin
+            item.api.list.current() === item.value && item.focusWithin
               ? focusStyle(role, theme.highlight)
               : role
           const mark = text(
@@ -259,24 +196,17 @@ function createCheckboxGroup() {
             return false
           }
           // A body that draws no Items keeps the old click on a row by its position.
-          const item = content.api.items()[content.state.offset + mouse.y - content.rect.y]
+          const item = content.api.items()[content.api.list.offset() + mouse.y - content.rect.y]
           if (!item) {
             return false
           }
-          content.state.highlighted.set(item.value, "item-press", key)
-          content.api.toggle(item.value, key)
+          content.api.list.pick(item.value, key)
           return true
         },
         draw: (content) => {
           const items = content.api.items()
-          const at = content.api.current()
-          const index = Math.max(
-            0,
-            items.findIndex((item) => item.value === at),
-          )
           const { x, y, columns, rows } = content.rect
-          const offset = scrollIntoView(content.state.offset, index, rows, items.length)
-          content.state.offset = offset
+          const offset = content.api.list.settle(rows)
           for (let row = 0; row < rows && offset + row < items.length; row++) {
             Item(content, { x, y: y + row, columns, rows: 1 }, null, items[offset + row])
           }

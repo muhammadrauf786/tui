@@ -46,6 +46,25 @@ test("Space checks and unchecks; the values keep the items' order; Enter submits
   assert.deepEqual(app.screen()[1], "◼ Test")
 })
 
+test("Ctrl+A checks every item, and again unchecks them all", () => {
+  const changes: (readonly string[])[] = []
+  const app = createTestApp({
+    columns: 20,
+    rows: 3,
+    view: (frame) =>
+      CheckboxGroup.Root(
+        frame,
+        { id: "steps", items, onValueChange: (values) => changes.push(values) },
+        (root) => CheckboxGroup.Content(root, frame.rect),
+      ),
+  })
+  app.press("ctrl+a")
+  assert.deepEqual(app.screen(), ["◼ Lint", "◼ Test", "◼ Build"])
+  app.press("ctrl+a")
+  assert.deepEqual(app.screen(), ["◻ Lint", "◻ Test", "◻ Build"])
+  assert.deepEqual(changes, [["lint", "test", "build"], []])
+})
+
 /** Items whose reads by index are counted: how many a keystroke takes to look through them. */
 function countedItems(count: number) {
   const list = Array.from({ length: count }, (_, index) => ({

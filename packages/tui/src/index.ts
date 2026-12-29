@@ -190,6 +190,7 @@ export { createInputHistory, type InputHistoryOptions } from "./behaviors/input-
 // list
 export {
   createList,
+  createListSource,
   createListViewState,
   listCurrent,
   listHighlight,
@@ -198,6 +199,7 @@ export {
   listSettle,
   listWheel,
   type ListBehaviorOptions,
+  type ListEntry,
   type ListKeyHooks,
   type ListSource,
   type ListViewState,

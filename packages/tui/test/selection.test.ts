@@ -69,6 +69,15 @@ function multipleListbox(callback: (values: readonly string[]) => void) {
   })
 }
 
+test("Ctrl+A picks every item in a multiple listbox, and again clears them", () => {
+  const changes: (readonly string[])[] = []
+  const app = multipleListbox((values) => changes.push(values))
+  app.press("ctrl+a")
+  assert.deepEqual(changes.at(-1), ["apple", "banana", "blueberry", "cherry"])
+  app.press("ctrl+a")
+  assert.deepEqual(changes.at(-1), [])
+})
+
 test("createSelection keeps the values outside a range and shrinks the range", () => {
   const values = ["a", "b", "c", "d", "e"]
   let selected: readonly string[] = []

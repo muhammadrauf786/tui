@@ -3,6 +3,7 @@ import { test } from "node:test"
 import {
   createCollection,
   createList,
+  createListSource,
   createSelection,
   createTestApp,
   createTypeaheadState,
@@ -355,4 +356,27 @@ test("a typeahead without a selection moves the highlight only", () => {
   assert.equal(list.keys(key("char", { text: "d" })), true)
   assert.equal(state.highlighted, "d")
   assert.equal(list.keys(key("enter")), false, "no selection")
+})
+
+test("an item source reads a row by its index and sees an edit made in place", () => {
+  const sourceEntries: { value: string; label: string; disabled?: boolean }[] = [
+    { value: "a", label: "Alpha" },
+    { value: "b", label: "Bravo" },
+    { value: "c", label: "Charlie" },
+  ]
+  const source = createListSource(() => sourceEntries)
+  assert.equal(source.rowCount?.(), 3)
+  assert.deepEqual(source.values(), ["a", "b", "c"])
+  assert.equal(source.valueAt?.(1), "b")
+  assert.equal(source.labelAt?.(1), "Bravo")
+  assert.equal(source.rowDisabled?.(1), false)
+  assert.equal(source.rowIndexOf("c"), 2)
+  assert.equal(source.labelOf("c"), "Charlie")
+  sourceEntries[1] = { value: "changed", label: "Changed" }
+  assert.equal(source.valueAt?.(1), "changed", "an edit in place is read by the next call")
+  assert.equal(source.labelAt?.(1), "Changed")
+  assert.deepEqual(source.values(), ["a", "changed", "c"])
+  sourceEntries[2] = { value: "skipped", label: "Skipped", disabled: true }
+  assert.equal(source.rowDisabled?.(2), true)
+  assert.equal(source.isDisabled("skipped"), true)
 })
