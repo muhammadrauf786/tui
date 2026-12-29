@@ -85,6 +85,20 @@ function createTextarea() {
           state,
           (current, key) => editing.edit(current, state.columns, key, state.layout.ambiguousWidth),
           () => context.props().submitShortcut === "mod+enter",
+          undefined,
+          // Up leaves from the first row and Down from the last: the rows between them are the
+          // text's own, and history takes the keys only at the ends.
+          (direction) => {
+            const value = state.value.get()
+            const rows = cachedLayout(
+              state.layout,
+              value,
+              state.columns,
+              state.layout.ambiguousWidth,
+            )
+            const at = textRowOf(rows, state.cursor)
+            return direction === "up" ? at === 0 : at === rows.length - 1
+          },
         ),
         /** How many rows the text takes `columns` wide. */
         rows: (columns: number) => cachedLayout(state.layout, state.value.get(), columns).length,

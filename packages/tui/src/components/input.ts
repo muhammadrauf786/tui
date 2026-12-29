@@ -50,6 +50,11 @@ interface InputProps extends RootProps {
    * `suggestion-accept` change. Empty draws nothing.
    */
   suggestion?: string
+  /**
+   * Earlier entries, oldest first: Up walks back through them and Down walks forward, coming
+   * past the newest back to what was being typed. Off unless set.
+   */
+  history?: readonly string[]
   /** Keys it doesn't take itself, after editing. True when it took one. */
   onKey?: (key: Key) => boolean
 }

@@ -70,4 +70,4 @@ Ctrl, Alt, Shift, or a key that is not alone leaves the key to the field. An emp
 
 ## Built-in components
 
-`Input` and `Textarea` take it as an optional piece in Wave 7. Their JSDoc already leaves Up and Down at the edges to the app for this.
+`Input` and `Textarea` take it as a `history` prop: the earlier entries, oldest first. An `Input` takes Up and Down whenever it has the focus; a `Textarea` keeps them until the caret reaches the first or last row. A range selected in the field keeps them too, and Enter starts the walk over.
