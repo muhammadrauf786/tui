@@ -248,6 +248,10 @@ function listKeys(
   if (!picks || !key.alone) {
     return false
   }
+  // Enter with Ctrl, Alt or Shift is the app's shortcut, as Space's are above.
+  if (key.name === "enter" && (key.ctrl || key.alt || key.shift)) {
+    return false
+  }
   // Enter runs its own handler before the row matters: a form submits with no rows to pick.
   if (key.name === "enter" && hooks !== null && hooks.onEnter !== undefined) {
     if (hooks.onEnter(current, key) === true) {
@@ -442,9 +446,15 @@ interface ListBehaviorOptions {
   selection?: (options: SelectionOptions) => Selection
   /**
    * Builds the typeahead's memory, such as `createTypeaheadState`, or returns null for a list that
-   * leaves typed letters to the app. Typed letters move the highlight when it has one.
+   * leaves typed letters to the app. Typed letters move the highlight when it has one. It is built
+   * once, so a query typed a letter at a time adds up.
    */
   typeahead?: () => TypeaheadState | null
+  /**
+   * Whether typed letters find rows now, for a component whose prop turns them off again. True
+   * unless set.
+   */
+  typeaheadEnabled?: () => boolean
   /** Whether Space picks the highlighted item. True unless set. */
   spaceSelects?: () => boolean
   /** Whether Ctrl+A selects every enabled item in multiple mode. True unless set. */
@@ -482,9 +492,10 @@ function createList(options: ListBehaviorOptions) {
     loop: options.loop ?? (() => false),
     orientation: () => options.orientation?.() ?? "vertical",
   })
-  /** Typed letters' memory, read per key: a component can turn typeahead on and off again. */
+  const typeahead = options.typeahead === undefined ? null : options.typeahead()
+  /** Typed letters' memory, or null when the component has turned them off since it was made. */
   function typeaheadNow() {
-    return options.typeahead === undefined ? null : options.typeahead()
+    return typeahead !== null && (options.typeaheadEnabled?.() ?? true) ? typeahead : null
   }
   const view = createListViewState()
   function selectedValues() {

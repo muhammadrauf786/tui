@@ -84,14 +84,22 @@ function createCheckboxGroup() {
         // A click checks or unchecks that item and leaves the rest as they are.
         multipleClick: () => "toggle",
         selection: (options) => createSelection(options),
-        typeahead: () => (context.props().typeahead === false ? null : typeahead),
+        typeahead: () => typeahead,
+        typeaheadEnabled: () => context.props().typeahead !== false,
         loop: () => context.props().loop ?? true,
         spaceSelects: () => context.props().spaceSelects !== false,
         generation: () => context.generation(),
         disabled: () => context.props().disabled === true,
         // The keys start on the first item, whether or not one is checked.
         current: () => state.highlighted.get() || list.source.valueAt?.(0) || "",
-        onEnter: (value, key) => submit(key),
+        // Enter on its own submits what is checked, even with nothing to pick; Ctrl, Alt and
+        // Shift with it are the app's shortcuts.
+        onKey: (key) => {
+          if (key.name !== "enter" || !key.alone || key.ctrl || key.alt || key.shift) {
+            return false
+          }
+          return submit(key)
+        },
       })
       return {
         items,
