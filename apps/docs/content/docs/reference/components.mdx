@@ -209,7 +209,7 @@ One line of text, edited the way a shell edits.
 | Prop                            | Description                                                                                              |
 | ------------------------------- | -------------------------------------------------------------------------------------------------------- |
 | `value`, `defaultValue`         | The text.                                                                                                |
-| `onValueChange(value, details)` | Reasons: `input-change`, `clear-press`, `suggestion-accept`, or `imperative`.                            |
+| `onValueChange(value, details)` | Reasons: `input-change`, `clear-press`, `suggestion-accept`, `history-recall`, or `imperative`.          |
 | `placeholder`                   | Drawn dimmed while the input is empty.                                                                   |
 | `onSubmit(value, key)`          | Enter, typed on its own; `key` is null when the program or an agent submits.                             |
 | `disabled`, `readOnly`          | Both prevent edits. A disabled input is dimmed and takes no focus.                                       |
@@ -232,7 +232,7 @@ Text with a cursor, wrapped to its width at spaces and beside Chinese and Japane
 | Prop                            | Description                                                                                                       |
 | ------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
 | `value`, `defaultValue`         | The text, with lines separated by `\n`.                                                                           |
-| `onValueChange(value, details)` | Reasons: `input-change`, `clear-press`, `suggestion-accept`, or `imperative`.                                     |
+| `onValueChange(value, details)` | Reasons: `input-change`, `clear-press`, `suggestion-accept`, `history-recall`, or `imperative`.                   |
 | `placeholder`                   | Drawn dimmed while the textarea is empty.                                                                         |
 | `onSubmit(value, key)`          | Enter, typed on its own; `key` is null when the program or an agent submits. Without it, Enter starts a new line. |
 | `submitShortcut`                | `"enter"`, with Shift+Enter for a new line, or `"mod+enter"`, with Enter for a new line. `"enter"` unless set.    |

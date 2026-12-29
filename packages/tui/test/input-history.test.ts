@@ -198,3 +198,62 @@ test("a range selected in the field keeps Up and Down, and Enter starts the walk
   app.press("up")
   assert.equal(app.screen()[0].trimEnd(), "two", "a submit starts the walk at the newest entry")
 })
+
+test("submitting through the api starts the next walk at the newest entry", () => {
+  let api: { submit: () => boolean } | undefined
+  const submitted: string[] = []
+  const app = createTestApp({
+    columns: 20,
+    rows: 1,
+    view: (frame) =>
+      Input.Root(
+        frame,
+        { id: "cmd", history: ["one", "two"], onSubmit: (value) => submitted.push(value) },
+        (root) => {
+          api = root.api
+          return Input.Field(root, frame.rect)
+        },
+      ),
+  })
+  app.press("up")
+  app.press("up")
+  assert.equal(app.screen()[0].trimEnd(), "one")
+  api?.submit()
+  assert.deepEqual(submitted, ["one"])
+  app.press("up")
+  assert.equal(app.screen()[0].trimEnd(), "two", "the walk starts over at the newest entry")
+})
+
+test("a recalled entry is cut to the field's maxLength", () => {
+  const app = createTestApp({
+    columns: 20,
+    rows: 1,
+    view: (frame) =>
+      Input.Root(frame, { id: "cmd", history: ["a rather long command"], maxLength: 5 }, (root) =>
+        Input.Field(root, frame.rect),
+      ),
+  })
+  app.press("up")
+  assert.equal(app.screen()[0].trimEnd(), "a rat")
+})
+
+test("a recall reports the key that asked for it", () => {
+  const details: string[] = []
+  const app = createTestApp({
+    columns: 20,
+    rows: 1,
+    view: (frame) =>
+      Input.Root(
+        frame,
+        {
+          id: "cmd",
+          history: ["one"],
+          onValueChange: (_value, next) =>
+            details.push(`${next.reason}:${next.source}:${next.key?.name ?? "none"}`),
+        },
+        (root) => Input.Field(root, frame.rect),
+      ),
+  })
+  app.press("up")
+  assert.deepEqual(details, ["history-recall:keyboard:up"])
+})

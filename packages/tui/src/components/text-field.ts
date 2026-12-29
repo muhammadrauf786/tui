@@ -194,9 +194,9 @@ function fieldApi<
     moveCursor(state, textBoundary(value, cursor), false)
   }
 
-  function set(value: string, reason: string) {
+  function set(value: string, reason: string, key: Key | null = null) {
     const props = context.props()
-    if (props.disabled || props.readOnly || !state.value.set(value, reason, null)) {
+    if (props.disabled || props.readOnly || !state.value.set(value, reason, key)) {
       return false
     }
     afterChange(value, value.length)
@@ -206,7 +206,10 @@ function fieldApi<
   const history = createInputHistory({
     entries: () => context.props().history ?? NO_ENTRIES,
     read: () => state.value.get(),
-    write: (value) => set(value, "history-recall"),
+    // The entry comes back through the field's own set, with the key that asked for it, and the
+    // field's `maxLength` still applies to what it takes.
+    write: (value, key) =>
+      set(limitedText(value, context.props().maxLength), "history-recall", key),
     // A range selected in the field keeps Up and Down for the selection, not the entries.
     atEdge: (direction) =>
       activeSelection(state) === null && (atEdge === undefined || atEdge(direction)),
@@ -312,6 +315,7 @@ function fieldApi<
       if (!submit) {
         return false
       }
+      history.reset()
       submit(state.value.get(), null)
       return true
     },
