@@ -184,3 +184,34 @@ test("an entry that holds no item is a hole, as the mouse handler reads it", () 
   app.press("down")
   assert.deepEqual(highlights, ["cherry"], "Down moves past an entry that holds nothing")
 })
+
+test("drawing an open select reads the items a few times, not once per row", () => {
+  const list = Array.from({ length: 2000 }, (_, index) => ({
+    value: `item-${index}`,
+    label: `Item ${index}`,
+  }))
+  let reads = 0
+  const items = new Proxy(list, {
+    get(target, key, receiver) {
+      if (typeof key === "string" && /^[0-9]+$/.test(key)) {
+        reads++
+      }
+      return Reflect.get(target, key, receiver)
+    },
+  })
+  const app = createTestApp({
+    columns: 24,
+    rows: 4,
+    view: (frame) =>
+      Select.Root(
+        frame,
+        { id: "fruit", items, defaultValue: "item-1999", defaultOpen: true },
+        (root) => Select.Content(root, frame.rect),
+      ),
+  })
+  app.screen()
+  reads = 0
+  app.frame.redraw()
+  app.settle()
+  assert.ok(reads <= 2000 * 4, `one frame read the items ${reads} times`)
+})

@@ -245,13 +245,17 @@ function listKeys(
   const space =
     spaceSelects && key.name === "char" && key.text === " " && !key.alt && (!key.ctrl || spaceCtrl)
   const picks = key.name === "enter" || space
-  if (!picks || !key.alone || !current) {
+  if (!picks || !key.alone) {
     return false
   }
+  // Enter runs its own handler before the row matters: a form submits with no rows to pick.
   if (key.name === "enter" && hooks !== null && hooks.onEnter !== undefined) {
     if (hooks.onEnter(current, key) === true) {
       return true
     }
+  }
+  if (!current) {
+    return false
   }
   return hooks !== null && hooks.onPick !== undefined && hooks.onPick(current, key)
 }
@@ -478,7 +482,10 @@ function createList(options: ListBehaviorOptions) {
     loop: options.loop ?? (() => false),
     orientation: () => options.orientation?.() ?? "vertical",
   })
-  const typeahead = options.typeahead === undefined ? null : options.typeahead()
+  /** Typed letters' memory, read per key: a component can turn typeahead on and off again. */
+  function typeaheadNow() {
+    return options.typeahead === undefined ? null : options.typeahead()
+  }
   const view = createListViewState()
   function selectedValues() {
     return options.selected === undefined ? NO_VALUES : options.selected()
@@ -614,7 +621,7 @@ function createList(options: ListBehaviorOptions) {
     forget()
     return listKeys(
       navigation,
-      typeahead,
+      typeaheadNow(),
       source,
       current(),
       key,

@@ -65,6 +65,43 @@ test("Ctrl+A checks every item, and again unchecks them all", () => {
   assert.deepEqual(changes, [["lint", "test", "build"], []])
 })
 
+test("a click checks or unchecks that item and leaves the other checks as they are", () => {
+  const changes: (readonly string[])[] = []
+  const app = createTestApp({
+    mouse: true,
+    columns: 20,
+    rows: 3,
+    view: (frame) =>
+      CheckboxGroup.Root(
+        frame,
+        { id: "steps", items, onValueChange: (values) => changes.push(values) },
+        (root) => CheckboxGroup.Content(root, frame.rect),
+      ),
+  })
+  app.click(1, 0)
+  app.click(1, 1)
+  assert.deepEqual(app.screen(), ["◼ Lint", "◼ Test", "◻ Build"])
+  app.click(1, 0)
+  assert.deepEqual(app.screen(), ["◻ Lint", "◼ Test", "◻ Build"], "a click unchecks a checked item")
+  assert.deepEqual(changes, [["lint"], ["lint", "test"], ["test"]])
+})
+
+test("Enter submits a checkbox group that has no items", () => {
+  const submitted: (readonly string[])[] = []
+  const app = createTestApp({
+    columns: 20,
+    rows: 2,
+    view: (frame) =>
+      CheckboxGroup.Root(
+        frame,
+        { id: "steps", items: [], onSubmit: (values) => submitted.push(values) },
+        (root) => CheckboxGroup.Content(root, frame.rect),
+      ),
+  })
+  app.press("enter")
+  assert.deepEqual(submitted, [[]])
+})
+
 /** Items whose reads by index are counted: how many a keystroke takes to look through them. */
 function countedItems(count: number) {
   const list = Array.from({ length: count }, (_, index) => ({

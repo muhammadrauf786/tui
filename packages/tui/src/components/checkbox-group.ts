@@ -75,12 +75,14 @@ function createCheckboxGroup() {
         return true
       }
       const list = createList({
-        source: createListSource(items),
+        source: createListSource(() => context.props().items ?? NO_ITEMS),
         highlighted: state.highlighted,
         selected: () => state.value.get(),
         hasSelected: checked,
         setSelected: (next, reason, key) => state.value.set(next, reason, key),
         selectionMode: () => "multiple",
+        // A click checks or unchecks that item and leaves the rest as they are.
+        multipleClick: () => "toggle",
         selection: (options) => createSelection(options),
         typeahead: () => (context.props().typeahead === false ? null : typeahead),
         loop: () => context.props().loop ?? true,

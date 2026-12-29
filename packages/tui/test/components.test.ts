@@ -95,6 +95,28 @@ test("a listbox scrolls to keep the highlight in view", () => {
   assert.deepEqual(app.screen(), [" Apple", " Banana"])
 })
 
+test("a listbox follows its typeahead prop as it changes", () => {
+  const seen: string[] = []
+  let typeahead = true
+  const app = createTestApp({
+    columns: 20,
+    rows: 4,
+    view: (frame) =>
+      Listbox.Root(
+        frame,
+        { id: "fruits", items: fruits, typeahead, onHighlight: (value) => seen.push(value) },
+        (root) => Listbox.Content(root, frame.rect),
+      ),
+  })
+  app.press("c")
+  assert.deepEqual(seen, ["cherry"])
+  typeahead = false
+  app.frame.redraw()
+  app.settle()
+  app.press("b")
+  assert.deepEqual(seen, ["cherry"], "typeahead off leaves the letters to the app")
+})
+
 test("typeahead finds an item by its label, and one letter again moves on", () => {
   let highlighted = ""
   const app = createTestApp({

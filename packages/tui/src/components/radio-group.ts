@@ -78,7 +78,7 @@ function createRadioGroup() {
         return chosen
       }
       const list = createList({
-        source: createListSource(items),
+        source: createListSource(() => context.props().items ?? NO_ITEMS),
         highlighted: state.highlighted,
         selected: selectedValues,
         hasSelected: (value) => state.value.get() === value,

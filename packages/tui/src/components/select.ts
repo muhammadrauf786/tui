@@ -101,6 +101,31 @@ function createSelect() {
       function entryAt(index: number) {
         return items()[index]
       }
+      // Where the values a frame asks about sit, worked out once each: a frame asks for the chosen
+      // value and the item the keys are on, not once per row. One frame's answers, dropped when
+      // the frame or the items change, so an edit made in place is seen.
+      let placesAt = -1
+      const placeValues: string[] = []
+      const placeIndexes: number[] = []
+      function position(entry: string) {
+        const generation = context.generation()
+        if (generation !== placesAt) {
+          placesAt = generation
+          placeValues.length = 0
+          placeIndexes.length = 0
+        }
+        for (let index = 0; index < placeValues.length; index++) {
+          if (placeValues[index] === entry) {
+            return placeIndexes[index] ?? -1
+          }
+        }
+        const at = positionOf(items(), entry)
+        if (placeValues.length < 8) {
+          placeValues.push(entry)
+          placeIndexes.push(at)
+        }
+        return at
+      }
       // The values in hand, filled in place: a key over a long list allocates nothing.
       const valueList: string[] = []
       function values() {
@@ -116,13 +141,13 @@ function createSelect() {
       const source: ListSource = {
         rowCount: () => items().length,
         values,
-        has: (entry) => positionOf(items(), entry) >= 0,
+        has: (entry) => position(entry) >= 0,
         isDisabled: () => false,
         labelOf: (label) => {
-          const at = positionOf(items(), label)
+          const at = position(label)
           return at < 0 ? label : items()[at]?.label || label
         },
-        rowIndexOf: (row) => positionOf(items(), row),
+        rowIndexOf: (row) => position(row),
         valueAt: (index) => entryAt(index)?.value ?? "",
         labelAt: (index) => {
           const entry = entryAt(index)
@@ -187,6 +212,8 @@ function createSelect() {
         if (context.props().disabled === true) {
           return false
         }
+        // A key reads the items as they are now, even one edited in place since the last draw.
+        placesAt = -1
         const plain = !key.ctrl && !key.alt && !key.shift
         if (!state.open.get()) {
           const space =
