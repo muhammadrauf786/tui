@@ -28,6 +28,7 @@ type KeyName =
   | "f10"
   | "f11"
   | "f12"
+  | "copy"
   | "paste"
   | "reply"
   | "shift"
@@ -77,6 +78,7 @@ interface Mouse {
 
 /**
  * A key from the terminal. `paste` is a whole bracketed paste, as text, which never acts as keys.
+ * `copy` is Cmd+C when the terminal passes it on.
  * `reply` is the terminal's answer to a question asked of it. With `keyEvents`, `shift`, `ctrl`
  * and `alt` come as keys of their own, and `focus` and `blur` say the window got or lost the focus.
  * @experimental
@@ -95,6 +97,11 @@ interface Key {
   ctrl: boolean
   alt: boolean
   shift: boolean
+  /**
+   * Which byte a `newline` came from: `"cr"` for Enter's `0d`, and `"lf"` for `0a`, as Ctrl+J
+   * sends it. Undefined for every other key.
+   */
+  newline?: "cr" | "lf"
   /** What the mouse did, for a `mouse` key. */
   mouse?: Mouse
   /**
@@ -105,6 +112,8 @@ interface Key {
 }
 
 const ESC = "\x1b"
+// The introducer of an SS3 sequence, which F1 to F4 and a few keys start with.
+const SS3 = "O"
 const PASTE_START = "\x1b[200~"
 const PASTE_END = "\x1b[201~"
 const REPLY_OSC = "\x1b]"
@@ -171,23 +180,31 @@ function key(
     ctrl: (bits & 4) !== 0,
     alt: (bits & 2) !== 0,
     shift: (bits & 1) !== 0,
+    newline: undefined,
     mouse: undefined,
     alone: false,
   }
 }
 
+/** A `newline`, saying which byte it came from. */
+function newlineKey(modifiers: number, from: "cr" | "lf", event: KeyEvent = "press"): Key {
+  const item = key("newline", "", modifiers, event)
+  item.newline = from
+  return item
+}
+
 function controlKey(code: number, alt: boolean): Key {
   const modifiers = alt ? 3 : 1
   if (code === 0x0d) {
-    return alt ? key("newline", "", modifiers) : key("enter")
+    return alt ? newlineKey(modifiers, "cr") : key("enter")
   }
   if (code === 0x0a) {
-    return key("newline", "", modifiers)
+    return newlineKey(modifiers, "lf")
   }
   if (code === 0x09) {
     return key("tab", "", modifiers)
   }
-  if (code === 0x7f || code === 0x08) {
+  if (code === 0x7f) {
     return key("backspace", "", modifiers)
   }
   if (code === 0x00) {
@@ -203,7 +220,11 @@ function fromCodePoint(
   typed = "",
 ): Key {
   if (code === 13) {
-    return modifiers > 1 ? key("newline", "", modifiers, event) : key("enter", "", 1, event)
+    // Only Shift, Alt or Ctrl turn Enter into a newline: the lock bits, which the protocol also
+    // sets, leave it the Enter key.
+    return ((modifiers - 1) & 7) !== 0
+      ? newlineKey(modifiers, "cr", event)
+      : key("enter", "", 1, event)
   }
   if (code === 9) {
     return key("tab", "", modifiers, event)
@@ -260,7 +281,7 @@ function codeKey(parts: string[], modifiers: number, event: KeyEvent): Key | nul
   }
   // With Super, Hyper or Meta held, as Cmd is, the key is the system's, never text.
   if ((modifiers - 1) & 56) {
-    return null
+    return code === 99 && ((modifiers - 1) & 63) === 8 ? key("copy", "", modifiers, event) : null
   }
   if (code >= 57399 && code < 57399 + KEYPAD_TEXT.length) {
     return key("char", KEYPAD_TEXT[code - 57399] ?? "", modifiers, event)
@@ -269,7 +290,14 @@ function codeKey(parts: string[], modifiers: number, event: KeyEvent): Key | nul
   if (keypad) {
     return key(keypad, "", modifiers, event)
   }
-  if ((code >= PRIVATE_START && code <= PRIVATE_END) || code > 0x10ffff) {
+  // A character a key can't have: a missing field, zero, a surrogate, or the kitty protocol's
+  // private use area. Skip the sequence as an unknown one rather than typing a broken character.
+  if (
+    code <= 0 ||
+    code > 0x10ffff ||
+    (code >= 0xd800 && code <= 0xdfff) ||
+    (code >= PRIVATE_START && code <= PRIVATE_END)
+  ) {
     return null
   }
   const typed = parts[2]
@@ -277,7 +305,12 @@ function codeKey(parts: string[], modifiers: number, event: KeyEvent): Key | nul
   if (typed) {
     for (const unit of typed.split(":")) {
       const point = parseInt(unit, 10)
-      if (point > 0x1f && point <= 0x10ffff && (point < PRIVATE_START || point > PRIVATE_END)) {
+      if (
+        point > 0x1f &&
+        point <= 0x10ffff &&
+        (point < 0xd800 || point > 0xdfff) &&
+        (point < PRIVATE_START || point > PRIVATE_END)
+      ) {
         text += String.fromCodePoint(point)
       }
     }
@@ -391,12 +424,13 @@ function isTyped(item: Key) {
 interface KeyReaderOptions {
   /**
    * How long a lone Esc waits for the rest of a sequence before it's delivered as `escape`:
-   * 25 ms unless set.
+   * 25 ms unless set. Zero delivers it at the end of its read, so a split sequence can't arrive.
    */
   escapeDelay?: number
   /**
    * How long an unfinished CSI, SS3, OSC, or APC prefix waits for its rest before it's discarded:
-   * 250 ms unless set. A started paste waits for its end marker however long it takes.
+   * 250 ms unless set. A started paste waits for its end marker however long it takes. Zero
+   * discards the prefix at the end of its read.
    */
   sequenceDelay?: number
 }
@@ -413,6 +447,9 @@ function createKeyReader(options: KeyReaderOptions = {}) {
   const sequenceDelay = options.sequenceDelay ?? 250
   let pasting = false
   let pasted = ""
+  // A reply too long to hold is dropped up to its terminator: an OSC's BEL or ST, an APC's ST.
+  // "" when nothing is being discarded.
+  let discarding = ""
   let held = ""
   // How long the held prefix waits: `escapeDelay` for a lone Esc, otherwise `sequenceDelay`.
   let heldDelay = 0
@@ -479,6 +516,21 @@ function createKeyReader(options: KeyReaderOptions = {}) {
         index = close + PASTE_END.length
         continue
       }
+      if (discarding) {
+        const st = chunk.indexOf("\x1b\\", index)
+        const bell = discarding === "osc" ? chunk.indexOf("\x07", index) : -1
+        const close = st < 0 ? bell : bell < 0 ? st : Math.min(st, bell)
+        if (close < 0) {
+          // A split ST's first half waits whole for the next read.
+          if (chunk.length > index && chunk.endsWith(ESC)) {
+            holdFor(ESC, sequenceDelay)
+          }
+          break
+        }
+        discarding = ""
+        index = close + (close === bell ? 1 : 2)
+        continue
+      }
       if (chunk.startsWith(PASTE_START, index)) {
         pasting = true
         index += PASTE_START.length
@@ -491,6 +543,8 @@ function createKeyReader(options: KeyReaderOptions = {}) {
             holdFor(chunk.slice(index), sequenceDelay)
             break
           }
+          // Past what can be held: drop the rest up to its ST rather than type it.
+          discarding = "apc"
           index += 2
           continue
         }
@@ -507,6 +561,8 @@ function createKeyReader(options: KeyReaderOptions = {}) {
             holdFor(chunk.slice(index), sequenceDelay)
             break
           }
+          // Past what can be held: drop the rest up to its BEL or ST rather than type it.
+          discarding = "osc"
           index += 2
           continue
         }
@@ -620,31 +676,55 @@ function createKeyReader(options: KeyReaderOptions = {}) {
     }
     // A trailing Escape or Alt+Escape is still part of its read, so it keeps an earlier key from
     // being the read's only keystroke.
-    if (typed + (held === ESC || held === ESC + ESC ? 1 : 0) === 1) {
+    if (typed + (held === ESC || held === ESC + ESC || held === ESC + SS3 ? 1 : 0) === 1) {
       for (const item of keys) {
         if (isTyped(item) && item.name !== "paste") {
           item.alone = true
         }
       }
     }
-    if (held === ESC || held === ESC + ESC) {
-      // A held Esc or Alt+Escape is a key of its own when nothing else was typed in its read.
+    if (held === ESC || held === ESC + ESC || held === ESC + SS3) {
+      // A held Esc, Alt+Escape or SS3 introducer is a key of its own when nothing else was typed.
       heldAlone = typed === 0
+    }
+    if ((held && heldDelay === 0) || (discarding && sequenceDelay === 0)) {
+      // A delay of zero has no deadline to wait for: what the read held back, and the reply it
+      // was dropping, come with it.
+      for (const item of flush()) {
+        keys.push(item)
+      }
     }
     return keys
   }
 
   /** How long to wait after a read before calling `flush`, or 0 when no deadline is running. */
   function flushDelay() {
+    if (discarding) {
+      // A reply that's still arriving gets the same deadline, so a terminator that never comes
+      // can't swallow what's typed after it.
+      return sequenceDelay
+    }
     return held ? heldDelay : 0
   }
 
   /**
-   * Releases what a read held back: a lone Esc becomes `escape`, and an unfinished CSI, SS3, OSC,
-   * or APC prefix is discarded. A paste that's still arriving is left alone.
+   * Releases what a read held back: a lone Esc becomes `escape`, a held SS3 introducer becomes
+   * Alt+Shift+O, and an unfinished CSI, OSC, or APC prefix is discarded. A reply past its hold cap
+   * stops being discarded: what follows it is read as keys again. A paste that's still arriving is
+   * left alone.
    */
   function flush() {
-    if (!held || pasting) {
+    if (pasting) {
+      return []
+    }
+    if (discarding) {
+      discarding = ""
+      held = ""
+      heldDelay = 0
+      heldAlone = false
+      return []
+    }
+    if (!held) {
       return []
     }
     const prefix = held
@@ -664,6 +744,12 @@ function createKeyReader(options: KeyReaderOptions = {}) {
       escape.alone = alone
       return [escape]
     }
+    if (prefix === ESC + SS3) {
+      // An SS3 introducer with no final byte is the Alt+Shift+O that stands for it, not a lost key.
+      const letter = key("char", "O", 4)
+      letter.alone = alone
+      return [letter]
+    }
     return []
   }
 
@@ -673,13 +759,17 @@ function createKeyReader(options: KeyReaderOptions = {}) {
 /** @experimental */
 type KeyReader = ReturnType<typeof createKeyReader>
 
+function shortcutParts(shortcut: string) {
+  return shortcut === "cmd+c" ? ["copy"] : shortcut.split("+")
+}
+
 /**
  * A shortcut like `"ctrl+k"`, `"alt+enter"`, `"shift+tab"` or `"ctrl+space"`, matched against a
  * key. The space bar is `"space"`.
  * @experimental
  */
 function matchesShortcut(item: Key, shortcut: string) {
-  const parts = shortcut.toLowerCase().split("+")
+  const parts = shortcutParts(shortcut.toLowerCase())
   const name = parts[parts.length - 1]
   const wants = (modifier: string) => parts.includes(modifier)
   if (wants("ctrl") !== item.ctrl || wants("alt") !== item.alt || wants("shift") !== item.shift) {
@@ -702,4 +792,5 @@ export {
   type Mouse,
   type MouseAction,
   type MouseButton,
+  shortcutParts,
 }

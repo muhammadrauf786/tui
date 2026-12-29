@@ -1,8 +1,89 @@
 # Changelog
 
-## 0.5.0
+## 0.5.3
 
 <!-- release:start -->
+
+### New Features
+
+- **Behaviors**: the list unit that `Listbox`, `Select`, `Table` and `Tree` share is exported as `listKeys`, `listCurrent`, `listResolved`, `listHighlight`, `listSettle` and `listWheel`, with `createListViewState`, `ListViewState`, `ListSource` and `ListKeyHooks`. `createTypeaheadState` joins `createTypeahead`, so a component of your own can hold a typeahead's state between frames.
+
+### Improvements
+
+- **Performance**: a start fills the Basic Multilingual Plane of the width lookup one range at a time and reads the astral spans that ship with the package instead of writing one code point at a time and splitting every astral range at every boundary.
+- **Performance**: a full-screen redraw walks each changed row once, compares one array at a time for unchanged rows, and skips unchanged cells in the write loop. It writes the same bytes per frame.
+- **Performance**: `Listbox`, `Tabs` and `Tree` read the index the highlight last moved to before scanning their items, `createSelection` keeps the base of a Shift range, `createKeymap` precompiles its shortcuts and matches a key without allocating, `createFilter` uses two-way string matching in constant space, and the cell write path does less work per cell.
+- **Performance**: Markdown searches each unclosed fence, link or image opener and title closer once, so long input stays linear, and deeply nested input lays its words out instead of overflowing the stack.
+
+### Fixes
+
+- **Renderer**: a cursor placed off the screen is clamped to it, a lone surrogate or a cluster with nothing behind it draws U+FFFD, and a randomized frame leaves the screen the cells describe at every color depth.
+- **Selection**: `createSelection` keeps its base through a write its owner ignores, refuses or echoes in another order, and it consumes pending range proposals oldest first.
+- **Table and Tree**: both use the shared list unit for selection, scrolling and keys, so typeahead reads a row's label once, Shift with a typed letter moves without extending the selection, rows changed in place are reached by the keys, a tree follows the orientation its owner returns per key, and a disabled node below the fold stays disabled.
+- **Dialog**: Escape runs through `createDismiss`, the same dismissal path as other layers.
+- **Select**: an entry missing from `items` is no item. The first real item is highlighted and drawn, Enter chooses it, and the key path builds no closure per press.
+- **Slider**: the value fits the room its label leaves, so a value wider than that room draws in full instead of losing its leading characters.
+- **Range**: a bound or step that is not finite falls back to a usable value, and fractional steps stop on the grid without drifting a step.
+- **Resize**: Alt and Ctrl arrows, Home and End leave the rect alone and reach the app's shortcuts.
+- **Text editing**: a run of spaces wraps inside the room, `maxLength` cuts an input's or textarea's value at whole characters, and the cursor stays on a cluster boundary after every edit.
+- **Game**: a body whose move or box is not a number stays put, a move too large for the map stops at its edge, and a fixed step falls back to 60 steps a second and 250 ms of catch-up when its options cannot be used, and it runs at most 1000 ticks.
+- **Capture**: a second capture cancels the one it replaces, a drag ignores a release from another button, and a drag can start again on the frame its release ends.
+- **Cells**: writing, filling and clipping keep characters whole, a size a screen cannot have leaves it empty, a fill mends the wide characters it cuts, and style values, colors, links and dither thresholds are held to their ranges. The link alias map keeps at most a fixed number of link ids, and a full map starts the style tables over.
+- **CLI**: `tui init` writes only tui as a dependency, a project no longer needs `"type": "module"`, and hints name the package manager in use.
+
+### Builds
+
+- **scriptc**: tui builds with scriptc 0.6.0 and depends on it, so `npm i tui` or `pnpm add tui` installs the compiler and `tui build` works without a second install. When a package manager leaves out scriptc's platform package, the first build downloads it from registry.npmjs.org, checks the tarball against the hash the registry publishes, and keeps it in a per-user cache.
+
+### Contributors
+
+- @lahfir
+- @Railly
+
+<!-- release:end -->
+
+## 0.5.2
+
+### Fixes
+
+- **Select**: the `items` cache on a `Select`'s state is typed `readonly ListboxItem[] | undefined` and its `places` cache is typed `Map<string, number>` instead of taking the types TypeScript infers, so `tui check` counts every statement in `tui` as static, including Select helpers an app never reaches.
+
+## 0.5.1
+
+### Improvements
+
+- **Performance**: `Select` looks each value up once a frame instead of rescanning its items for every drawn row, and keys and api reads still see items changed in place.
+- **Performance**: `Alt+B`, `Ctrl+Left`, `Ctrl+W` and `Alt+Backspace` walk the clusters up to the cursor once instead of from the start of the line for every cluster they step back over, so a word move over a long token is linear in the line.
+- **Performance**: Markdown looks for a link's `]` once for a run of brackets in one inline pass instead of from each `[`.
+- **Performance**: a plain frame builds and trims each row once instead of twice.
+- **Performance**: the id an unnamed component takes starts at the suffix the frame reached for its kind, so drawing n unnamed components takes n probes instead of n(n+1)/2.
+- **Performance**: the style table keeps at most 65,536 styles and starts over in a new generation when it fills; the renderer draws the whole screen after a start, and a frame that filled the table is drawn again from what is left. The Markdown, sprite and tilemap, and terminal preview caches drop their style ids when the table starts over, and a Markdown layout that fills the table is laid out again, so no row mixes two tables and a cached render keeps its own links.
+- **Collection**: `createCollection` takes an `items` array read in place, with values, rows and the value index built when a frame first asks for them.
+- **Draw**: a solid canvas cell draws as a space with its color as the background, which fills the cell edge to edge; with no colors it keeps the block glyph.
+
+### Fixes
+
+- **Renderer**: `frame.cursor` takes a `shape` of `"block"`, `"underline"` or `"bar"` and a `blink`, written as DECSCUSR only when it changes and given back as the app leaves the screen. The shape bytes are the caller's own, so a frame written after them can't overwrite them.
+- **Cells**: the cell after a wide character or a cluster is placed with a move rather than where the terminal left the cursor, since a terminal may draw it in another width.
+- **Keys**: a terminal reply past the reader's 256 byte OSC or 4096 byte APC hold cap is discarded, scanning for BEL or ST and keeping a trailing Esc whole, instead of arriving as typed keys.
+- **Keys**: `0x08` arrives as Ctrl+H rather than Backspace, a `newline` says whether it came from `0d` or `0a`, and an `ESC O` with no final byte in its read times out as Alt+Shift+O instead of being dropped.
+- **App**: `onFocusChange(focused)` hears the terminal's focus and blur reports, `keyDelays` reaches the key reader of an app run with `runApp`, and a zero escape or sequence delay releases what the read held back.
+- **App**: inside tmux, images go out in passthrough DCS escapes that tmux passes on, asked of the terminal a client draws in by name, with this pane's `allow-passthrough` setting; Rex draws them on Windows, where it names itself `xterm-256color` and `TERM_PROGRAM=rex` tells it apart.
+- **Screen**: overwriting or erasing half of a wide character releases the other half with its styles, and a one-column screen can't land the partner on the next row.
+- **Agent**: an ask whose peer takes it and hangs up ends as an unknown outcome instead of being replayed on the next instance, and socket errors stay off the app.
+- **Scroll**: a controlled `ScrollArea` takes its wheel and key events, `stickToEnd` reports the row it moves to, and `Home` reports its row.
+- **Range**: a rightward drag picks the highest stacked thumb.
+- **Drag**: `createDrag` builds its sample from the press that starts the drag, so a native build of an app using `createDrag` or `createResize` no longer throws at startup.
+- **CLI**: `tui doctor`, `tui build`, `tui run`, `tui init` and `tui examples` print project names, options, environment and compiler output without C0 and C1 control characters, ESC and DEL, and `tui doctor --json` escapes C1 controls and DEL.
+
+### Contributors
+
+- @c5inco
+- @Huijiro
+- @mwurm293
+- @saieshshirodkar
+
+## 0.5.0
 
 ### New Features
 
@@ -48,8 +129,6 @@
 
 - @fatwang2
 - @saieshshirodkar
-
-<!-- release:end -->
 
 ## 0.4.1
 

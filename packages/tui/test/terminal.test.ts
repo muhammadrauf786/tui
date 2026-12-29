@@ -154,6 +154,93 @@ test("a read that completes the sequence cancels the lone Esc deadline", () => {
   }
 })
 
+test("an app's cursor shape goes back when it stops", () => {
+  const stream = fakeTerminal()
+  const app = runApp({
+    output: stream.output,
+    input: stream.input,
+    view: (frame) => {
+      text(frame, 0, 0, "hi")
+      frame.cursor = { x: 1, y: 0, shape: "bar" }
+    },
+  })
+  const drawn = stream.text()
+  assert.match(drawn, /\x1b\[5 q/, "the shape is written with the frame")
+  app.stop()
+  assert.match(stream.text().slice(drawn.length), /\x1b\[0 q/, "and given back as it stops")
+})
+
+test("a terminal focus report reaches the app's onFocusChange", () => {
+  const stream = fakeTerminal()
+  const seen: boolean[] = []
+  const app = runApp({
+    output: stream.output,
+    input: stream.input,
+    mouse: true,
+    view: () => {},
+    onFocusChange: (focused) => seen.push(focused),
+  })
+  stream.send("\x1b[I")
+  stream.send("\x1b[I\x1b[O")
+  app.stop()
+  assert.deepEqual(seen, [true, true, false], "focus and blur, in order")
+})
+
+test("an escapeDelay of zero delivers a lone Esc without a timer", () => {
+  mock.timers.enable({ apis: ["setTimeout"] })
+  const stream = fakeTerminal()
+  const names: string[] = []
+  const app = runApp({
+    output: stream.output,
+    input: stream.input,
+    view: () => {},
+    keyDelays: { escapeDelay: 0 },
+    keys: (key) => {
+      names.push(key.alt ? `alt+${key.name}` : key.name)
+      return true
+    },
+  })
+  try {
+    stream.send("\x1b")
+    assert.deepEqual(names, ["escape"], "delivered with its read, before any timer")
+    stream.send("a")
+    assert.deepEqual(names, ["escape", "char"], "and the next key isn't Alt-held")
+  } finally {
+    app.stop()
+    mock.timers.reset()
+  }
+})
+
+test("keyDelays reaches the reader runApp makes", () => {
+  mock.timers.enable({ apis: ["setTimeout"] })
+  const stream = fakeTerminal()
+  const names: string[] = []
+  const app = runApp({
+    output: stream.output,
+    input: stream.input,
+    view: () => {},
+    keyDelays: { escapeDelay: 5, sequenceDelay: 10 },
+    keys: (key) => {
+      names.push(key.name)
+      return true
+    },
+  })
+  try {
+    stream.send("\x1b")
+    mock.timers.tick(1)
+    assert.deepEqual(names, [], "a lone Esc waits for its escapeDelay")
+    mock.timers.tick(4)
+    assert.deepEqual(names, ["escape"])
+    stream.send("\x1b[")
+    mock.timers.tick(10)
+    stream.send("A")
+    assert.deepEqual(names, ["escape", "char"], "the CSI was released at its sequenceDelay")
+  } finally {
+    app.stop()
+    mock.timers.reset()
+  }
+})
+
 test("done settles when the app stops, so cleanup runs after the terminal is back", async () => {
   const stream = fakeTerminal()
   const app = runApp({
@@ -635,6 +722,44 @@ test("a suspend whose stop is ignored takes the terminal back", async () => {
       await new Promise((resolve) => setTimeout(resolve, 20))
       terminal.restore()
     }
+  } finally {
+    process.kill = original
+  }
+})
+
+test("a SIGCONT after a restore does not take the terminal back", async () => {
+  const stream = fakeTerminal()
+  const original = process.kill
+  let resumed = 0
+  process.kill = (pid, signal) => {
+    if (signal === "SIGTSTP") {
+      return true
+    }
+    return original.call(process, pid, signal)
+  }
+  try {
+    const terminal = bindTerminal({
+      input: stream.input,
+      output: stream.output,
+      mouse: true,
+      onKey: () => {},
+      onResume: () => {
+        resumed++
+      },
+    })
+    terminal.suspend()
+    assert.equal(stream.raw(), false, "the suspend gives the stream back")
+    terminal.restore()
+    const mark = stream.text().length
+    original.call(process, process.pid, "SIGCONT")
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    assert.doesNotMatch(
+      stream.text().slice(mark),
+      /\x1b\[\?1049h/,
+      "the alternate screen stays given back",
+    )
+    assert.equal(stream.raw(), false)
+    assert.equal(resumed, 0, "the app is not resumed after it stopped")
   } finally {
     process.kill = original
   }

@@ -202,6 +202,33 @@ test("an in-place edit in the middle of a long radio group reaches the next arro
   assert.equal(value, "changed")
 })
 
+test("a typeahead keystroke reads each radio item a few times, not once per candidate", () => {
+  const list = Array.from({ length: 2000 }, (_, index) => ({
+    value: `radio-${index}`,
+    label: `Radio ${index}`,
+  }))
+  let reads = 0
+  const items = new Proxy(list, {
+    get(target, key, receiver) {
+      if (typeof key === "string" && /^[0-9]+$/.test(key)) {
+        reads++
+      }
+      return Reflect.get(target, key, receiver)
+    },
+  })
+  const app = createTestApp({
+    columns: 24,
+    rows: 3,
+    view: (frame) =>
+      RadioGroup.Root(frame, { items }, (root) => RadioGroup.Content(root, frame.rect)),
+  })
+  assert.equal(app.screen()[0], "○ Radio 0")
+  reads = 0
+  app.press("z")
+  assert.equal(app.screen()[0], "○ Radio 0", "nothing starts with z")
+  assert.ok(reads <= 2000 * 4, `one keystroke read the items ${reads} times`)
+})
+
 test("a controlled radio group reports a change but keeps the owner's value", () => {
   const changes: string[] = []
   const app = createTestApp({
@@ -597,6 +624,99 @@ test("an open select reads a middle value changed in place on the next arrow", (
   app.settle()
   app.press("down")
   assert.equal(highlighted, "changed")
+})
+
+test("an open select reads each item's value once a frame", () => {
+  let reads = 0
+  const items = Array.from({ length: 1000 }, (_, index) => {
+    const item = { label: `Item ${index}` } as { value: string; label: string }
+    Object.defineProperty(item, "value", {
+      enumerable: true,
+      get() {
+        reads++
+        return `item-${index}`
+      },
+    })
+    return item
+  })
+  const app = createTestApp({
+    columns: 40,
+    rows: 4,
+    view: (frame) =>
+      Select.Root(frame, { id: "pick", items, defaultOpen: true }, (root) =>
+        Select.Content(root, frame.rect),
+      ),
+  })
+  assert.equal(app.screen()[1], "  Item 0")
+  reads = 0
+  app.frame.redraw()
+  app.settle()
+  assert.ok(reads <= items.length * 2, `one open frame read ${reads} values for 1000 items`)
+})
+
+test("an open select finds the first of repeated values, as it draws and moves", () => {
+  const items = [
+    { value: "a", label: "First" },
+    { value: "b", label: "Second" },
+    { value: "a", label: "Again" },
+    { value: "c", label: "Last" },
+  ]
+  let highlighted = ""
+  const app = createTestApp({
+    columns: 40,
+    rows: 5,
+    view: (frame) =>
+      Select.Root(
+        frame,
+        {
+          id: "pick",
+          items,
+          defaultOpen: true,
+          defaultValue: "a",
+          onHighlight: (value) => (highlighted = value),
+        },
+        (root) => Select.Content(root, frame.rect),
+      ),
+  })
+  assert.deepEqual(app.screen().slice(0, 5), [
+    "First ▴",
+    "✓ First",
+    "  Second",
+    "✓ Again",
+    "  Last",
+  ])
+  app.press("down")
+  assert.equal(highlighted, "b")
+  app.press("down")
+  assert.equal(highlighted, "a")
+})
+
+test("an open select reads a value removed in place before the next key", () => {
+  const live = [
+    { value: "a", label: "Alpha" },
+    { value: "b", label: "Beta" },
+    { value: "c", label: "Gamma" },
+  ]
+  const chosen: string[] = []
+  const app = createTestApp({
+    columns: 40,
+    rows: 4,
+    view: (frame) =>
+      Select.Root(
+        frame,
+        {
+          id: "pick",
+          items: live,
+          defaultOpen: true,
+          defaultHighlighted: "b",
+          onValueChange: (value) => chosen.push(value),
+        },
+        (root) => Select.Content(root, frame.rect),
+      ),
+  })
+  live.splice(1, 1)
+  app.press("enter")
+  assert.deepEqual(chosen, ["a"], "the item removed before the key isn't chosen")
 })
 
 test("an open select reads loop from the current props", () => {

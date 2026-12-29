@@ -1,6 +1,13 @@
 import { text } from "../app/frame.ts"
 import { instanceStyle, mergeStyles, resting } from "../app/theme.ts"
-import { createNavigationState, navigationMoveIndex } from "../behaviors/list-navigation.ts"
+import {
+  type ListKeyHooks,
+  type ListSource,
+  listKeys,
+  listResolved,
+  listSettle,
+  listWheel,
+} from "../behaviors/list.ts"
 import {
   createSelectionState,
   selectionExtendTo,
@@ -10,16 +17,10 @@ import {
   type SelectionMode,
   type SelectionOptions,
 } from "../behaviors/selection.ts"
-import {
-  anchoredOffset,
-  type ScrollAnchor,
-  scrollIntoView,
-  wheelKey,
-  wheelOffset,
-  wheelSteps,
-} from "../behaviors/scroll.ts"
+import type { ScrollAnchor } from "../behaviors/scroll.ts"
 import type { ListKeysProps } from "../behaviors/list-keys.ts"
-import { createTypeaheadState, typeaheadFind } from "../behaviors/typeahead.ts"
+import { createNavigationState } from "../behaviors/list-navigation.ts"
+import { createTypeaheadState } from "../behaviors/typeahead.ts"
 import type { StyleInput } from "../cells/style.ts"
 import {
   type ChangeDetails,
@@ -113,11 +114,16 @@ function widthsOf(given: readonly TableColumn[], columns: number, gap: number) {
   })
 }
 
-/** A cell's text fit to `width`, on the side its column says. */
-function fit(value: string, width: number, align: "left" | "right") {
-  const cut = truncate(value, width)
-  const pad = " ".repeat(Math.max(0, width - widthOf(cut)))
+/** A cell's text fit to `width`, on the side its column says, at the frame's ambiguous width. */
+function fit(value: string, width: number, align: "left" | "right", ambiguousWidth: number) {
+  const cut = truncate(value, width, "…", ambiguousWidth)
+  const pad = " ".repeat(Math.max(0, width - widthOf(cut, ambiguousWidth)))
   return align === "right" ? pad + cut : cut + pad
+}
+
+/** Whether row `index` holds `value`, for a hint that may be stale. */
+function matchesRow(list: readonly TableRow[], index: number, value: string) {
+  return index >= 0 && index < list.length && list[index]?.value === value
 }
 
 function createTable() {
@@ -150,20 +156,18 @@ function createTable() {
       ),
       /** The first row in view. */
       offset: 0,
-      /** The number of rows drawn last, to anchor the view as they change. */
+      /** The number of rows settled last, to anchor the view as they change. */
       shownTotal: -1,
-      /** The highlighted index drawn last: the view scrolls to it when it changes. */
-      shown: -1,
-      /** The height drawn last: a resize scrolls back to the highlight. */
+      /** The highlighted row's index at the last settle: the view scrolls to it when it changes. */
+      shownIndex: -1,
+      /** The height settled last: a resize scrolls back to the highlight. */
       shownRows: -1,
-      /** Whether the next draw scrolls the highlight into view, even when it didn't move. */
+      /** Whether the next settle scrolls the highlight into view, even when it didn't move. */
       reveal: false,
       /** The row `Content` is drawing, so its `Item` finds its cells without a search. */
       drawing: NO_ROW,
     }),
     api: (context, state) => {
-      const navigation = createNavigationState({ loop: context.props().loop ?? true })
-      const typeahead = createTypeaheadState()
       function rows() {
         return context.props().rows ?? NO_ROWS
       }
@@ -176,8 +180,88 @@ function createTable() {
         }
         return known
       }
+      // The rows' values, refreshed in place: an array changed in place is seen by the next key,
+      // and a key that moves the highlight allocates nothing.
+      const valueList: string[] = []
+      let labelHint = -1
+      function rowValues() {
+        labelHint = -1
+        const list = rows()
+        if (valueList.length !== list.length) {
+          valueList.length = list.length
+        }
+        for (let index = 0; index < list.length; index++) {
+          const row = list[index]
+          valueList[index] = row === undefined ? "" : row.value
+        }
+        return valueList
+      }
+      /** A row's first cell, which typeahead matches, found from the last row typeahead read. */
+      function labelOf(value: string) {
+        const list = rows()
+        if (list.length === 0) {
+          return value
+        }
+        let at = -1
+        if (labelHint >= 0) {
+          const next = labelHint + 1 < list.length ? labelHint + 1 : 0
+          if (matchesRow(list, next, value)) {
+            at = next
+          }
+        }
+        if (at < 0) {
+          const after = known >= 0 ? (known + 1 < list.length ? known + 1 : 0) : 0
+          if (matchesRow(list, after, value)) {
+            at = after
+          } else if (matchesRow(list, known, value)) {
+            at = known
+          } else {
+            for (let index = list.length - 1; index >= 0; index--) {
+              if (list[index]?.value === value) {
+                at = index
+                break
+              }
+            }
+          }
+        }
+        if (at < 0) {
+          return value
+        }
+        labelHint = at
+        return list[at]?.cells[0] ?? list[at]?.value ?? value
+      }
+      /**
+       * The rows as the list behaviors read them. Typeahead matches a row's first cell, which is
+       * what a table's rows are known by.
+       */
+      const source: ListSource = {
+        rowCount: () => rows().length,
+        values: rowValues,
+        has: (value) => indexOf(value) >= 0,
+        isDisabled: () => false,
+        labelOf,
+        rowIndexOf: (value) => indexOf(value),
+      }
+      const navigation = createNavigationState({ loop: () => context.props().loop ?? true })
+      const typed = createTypeaheadState()
       function current() {
-        return state.highlighted.get() || rows()[0]?.value || ""
+        return listResolved(source, state.highlighted) || (rows()[0]?.value ?? "")
+      }
+      /** The first row in view for a height, settling the view as the rows and highlight change. */
+      function settle(viewportRows: number) {
+        return listSettle(state, source, current(), context.props().anchor ?? "top", viewportRows)
+      }
+      /** What a wheel report does: scrolls the rows, or moves the highlight with `wheelAsArrows`. */
+      function wheel(key: Key, viewportRows: number, fallbackStep: number) {
+        return listWheel(
+          state,
+          source,
+          key,
+          viewportRows,
+          fallbackStep,
+          context.props().wheelAsArrows === true,
+          navigate,
+        )
       }
       function selectionMode() {
         return context.props().selectionMode ?? "single"
@@ -209,7 +293,11 @@ function createTable() {
       }
       function setSelectedValues(values: readonly string[], reason: string, key: Key | null) {
         if (selectionMode() === "multiple") {
-          return state.selectedValues.set(values, reason, key)
+          return state.selectedValues.set(
+            values === valueList ? values.slice() : values,
+            reason,
+            key,
+          )
         }
         const single = values.length ? values[values.length - 1] : ""
         if (context.props().selectedValues !== undefined) {
@@ -219,7 +307,7 @@ function createTable() {
       }
       const selectionOptions: SelectionOptions = {
         mode: selectionMode,
-        values: () => rows().map((row) => row.value),
+        values: rowValues,
         selected: selectedValues,
         has: isSelected,
         set: setSelectedValues,
@@ -254,57 +342,37 @@ function createTable() {
         }
         return changed
       }
-      function navigate(key: Key) {
-        if (context.props().disabled === true) {
-          return false
-        }
-        const list = rows()
-        const at = current()
-        const moved = navigationMoveIndex(navigation, list.length, indexOf(at), key)
-        const value = moved === null ? undefined : list[moved]?.value
-        if (value !== undefined) {
-          if (key.shift && selectionMode() === "multiple") {
+      const hooks: ListKeyHooks = {
+        disabled: () => context.props().disabled === true,
+        onMove: (value, key) => {
+          // A typed letter only moves the highlight; a navigation key with Shift also extends,
+          // and Ctrl+N and Ctrl+P are navigation keys even though they arrive as characters.
+          const typing = key.name === "char" && !key.ctrl && !key.alt
+          if (key.shift && !typing && selectionMode() === "multiple") {
             selectionExtendTo(selection, selectionOptions, value, key)
           }
           moveTo(value, "list-navigation", key)
-          return true
-        }
-        if (
-          context.props().typeahead !== false &&
-          key.name === "char" &&
-          key.text !== " " &&
-          !key.ctrl &&
-          !key.alt
-        ) {
-          const labels = new Map(list.map((row) => [row.value, row.cells[0] ?? row.value]))
-          const found = typeaheadFind(
-            typeahead,
-            list.map((row) => row.value),
-            (item) => labels.get(item) ?? item,
-            at,
-            key,
-          )
-          if (found !== null) {
-            moveTo(found, "list-navigation", key)
-            return true
-          }
-        }
-        const space =
-          context.props().spaceSelects !== false &&
-          key.name === "char" &&
-          key.text === " " &&
-          !key.alt &&
-          (!key.ctrl || selectionMode() === "multiple")
-        const picks = key.name === "enter" || space
-        if (picks && key.alone && at) {
+        },
+        onPick: (value, key) => {
           if (selectionMode() === "multiple") {
-            toggle(at, key)
+            toggle(value, key)
           } else {
-            select(at, key)
+            select(value, key)
           }
           return true
-        }
-        return false
+        },
+      }
+      function navigate(key: Key) {
+        return listKeys(
+          navigation,
+          context.props().typeahead === false ? null : typed,
+          source,
+          current(),
+          key,
+          context.props().spaceSelects !== false,
+          selectionMode() === "multiple",
+          hooks,
+        )
       }
       return {
         rows,
@@ -317,6 +385,10 @@ function createTable() {
         isSelected,
         /** The highlighted row's index in `rows`, or -1. */
         index: () => indexOf(current()),
+        /** Settles the view for a height and returns the first row in view, below the header. */
+        settle,
+        /** What a wheel report does: scrolls the rows, or moves the highlight with `wheelAsArrows`. */
+        wheel,
         /** Moves the highlight to a row, and scrolls it into view. */
         highlight: (value: string) => moveTo(value, "imperative", null),
         /** Picks a row, dropping the rest of the selection. */
@@ -377,9 +449,11 @@ function createTable() {
       function lineOf(part: TablePart, cells: readonly string[], room: number) {
         const columns = part.api.columns()
         const widths = widthsOf(columns, room, part.spacing.columnGap)
+        // The widths the cells draw at: an ambiguous character takes the frame's, not one.
+        const ambiguous = part.frame.cells.ambiguousWidth
         return columns
           .map((column, index) =>
-            fit(cells[index] ?? "", widths[index] ?? 0, column.align ?? "left"),
+            fit(cells[index] ?? "", widths[index] ?? 0, column.align ?? "left", ambiguous),
           )
           .join(" ".repeat(part.spacing.columnGap))
       }
@@ -412,7 +486,9 @@ function createTable() {
               : item.api.rows().find((candidate) => candidate.value === item.value)
           const { x, y, columns } = item.rect
           const drawn = lineOf(item, row?.cells ?? [], columns)
-          const padding = " ".repeat(Math.max(0, columns - widthOf(drawn)))
+          const padding = " ".repeat(
+            Math.max(0, columns - widthOf(drawn, item.frame.cells.ambiguousWidth)),
+          )
           text(item.frame, x, y, drawn + padding, item.style, item.rect)
         },
       })
@@ -438,29 +514,8 @@ function createTable() {
           content.api.pick(row.value, key)
           return true
         },
-        wheel: (key, content) => {
-          if (content.props.wheelAsArrows) {
-            const arrow = wheelKey(key)
-            return arrow ? content.api.navigate(arrow) : false
-          }
-          const ticks = wheelSteps(key)
-          const visible = Math.max(0, content.rect.rows - 1)
-          if (ticks === 0 || visible === 0) {
-            return false
-          }
-          const next = wheelOffset(
-            content.state.offset,
-            ticks,
-            visible,
-            content.api.rows().length,
-            content.frame.wheelRows,
-          )
-          if (next === content.state.offset) {
-            return false
-          }
-          content.state.offset = next
-          return true
-        },
+        wheel: (key, content) =>
+          content.api.wheel(key, Math.max(0, content.rect.rows - 1), content.frame.wheelRows),
         draw: (content) => {
           const theme = content.theme
           const instance = content.props.style ?? NONE
@@ -479,30 +534,10 @@ function createTable() {
             instanceStyle(mergeStyles(theme.heading, theme.muted), instance),
             content.rect,
           )
-          const index = Math.max(0, content.api.index())
           const visible = Math.max(0, height - 1)
-          // Content changes keep the row the anchor names; the view still follows the highlight
-          // when the highlight moves, not when the wheel moved the view away from it.
-          let offset = anchoredOffset(
-            content.state.offset,
-            content.state.shownTotal,
-            rows.length,
-            visible,
-            content.props.anchor ?? "top",
-          )
-          content.state.shownTotal = rows.length
-          offset = Math.min(offset, Math.max(0, rows.length - visible))
-          if (
-            content.state.reveal ||
-            index !== content.state.shown ||
-            visible !== content.state.shownRows
-          ) {
-            offset = scrollIntoView(offset, index, visible, rows.length)
-            content.state.reveal = false
-            content.state.shown = index
-            content.state.shownRows = visible
-          }
-          content.state.offset = offset
+          // The list behaviors settle the first row under the header: they keep the row the anchor
+          // names as the rows change, and follow the highlight when the highlight moves.
+          const offset = content.api.settle(visible)
           for (let row = 0; row < visible && offset + row < rows.length; row++) {
             const item = rows[offset + row]
             if (!item) {
@@ -516,7 +551,9 @@ function createTable() {
               instanceStyle(rowStyle(content, item.value), content.props.style ?? NO_STYLE),
             )
             const drawn = lineOf(content, item.cells, room)
-            const padding = " ".repeat(Math.max(0, room - widthOf(drawn)))
+            const padding = " ".repeat(
+              Math.max(0, room - widthOf(drawn, content.frame.cells.ambiguousWidth)),
+            )
             text(content.frame, x, y + 1 + row, drawn + padding, style, content.rect)
           }
         },

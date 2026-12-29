@@ -53,32 +53,95 @@ interface SelectState {
   open: Controllable<boolean>
   highlighted: Controllable<string>
   offset: number
+  /** The frame the items below were read in, and the items themselves. */
+  frame: number
+  items: readonly ListboxItem[] | undefined
+  /** Where each value sits in those items: read once a frame, not once a row. */
+  places: Map<string, number>
 }
 
 function itemsOf(props: SelectProps) {
   return props.items ?? NO_ITEMS
 }
 
-function isValid(items: readonly ListboxItem[], value: string) {
-  return items.some((item) => item.value === value)
+/**
+ * Where `value` sits among `items`, or -1. A hole in the array is no item, not an error, and it
+ * allocates nothing, so the keys can read it.
+ */
+function positionOf(items: readonly ListboxItem[], value: string) {
+  for (let index = 0; index < items.length; index++) {
+    if (items[index]?.value === value) {
+      return index
+    }
+  }
+  return -1
 }
 
-function labelOf(items: readonly ListboxItem[], value: string) {
-  const item = items.find((candidate) => candidate.value === value)
+/**
+ * The value of the first item `items` holds, or "": a hole in the array is no item, and neither
+ * is an entry that holds nothing.
+ */
+function firstOf(items: readonly ListboxItem[]) {
+  for (let index = 0; index < items.length; index++) {
+    const item = items[index]
+    if (item) {
+      return item.value
+    }
+  }
+  return ""
+}
+
+// Where `value` sits in the frame's items, or -1: each value is looked for once a frame rather
+// than once a row, and the answers are dropped when the frame or the items change.
+function indexOf(state: SelectState, items: readonly ListboxItem[], value: string, frame: number) {
+  if (state.frame !== frame || state.items !== items) {
+    state.frame = frame
+    state.items = items
+    state.places.clear()
+  }
+  const known = state.places.get(value)
+  if (known !== undefined) {
+    return known
+  }
+  const at = positionOf(items, value)
+  state.places.set(value, at)
+  return at
+}
+
+function isValid(state: SelectState, items: readonly ListboxItem[], value: string, frame: number) {
+  return indexOf(state, items, value, frame) >= 0
+}
+
+function labelOf(state: SelectState, items: readonly ListboxItem[], value: string, frame: number) {
+  const at = indexOf(state, items, value, frame)
+  const item = at < 0 ? undefined : items[at]
   return item ? item.label || item.value : ""
 }
 
-function currentOf(state: SelectState, props: SelectProps) {
+function currentOf(state: SelectState, props: SelectProps, frame: number) {
   const items = itemsOf(props)
   const highlighted = state.highlighted.get()
-  if (isValid(items, highlighted)) {
+  if (isValid(state, items, highlighted, frame)) {
     return highlighted
   }
   const chosen = state.value.get()
-  if (isValid(items, chosen)) {
+  if (isValid(state, items, chosen, frame)) {
     return chosen
   }
-  return items[0]?.value || ""
+  return firstOf(items)
+}
+
+/** The item the keys are on, read from the items as they are now: keys see an edit in place. */
+function currentNow(state: SelectState, items: readonly ListboxItem[]) {
+  const highlighted = state.highlighted.get()
+  if (positionOf(items, highlighted) >= 0) {
+    return highlighted
+  }
+  const chosen = state.value.get()
+  if (positionOf(items, chosen) >= 0) {
+    return chosen
+  }
+  return firstOf(items)
 }
 
 function createSelect() {
@@ -109,8 +172,15 @@ function createSelect() {
       ),
       /** The first row in view while the list is open. */
       offset: 0,
+      frame: -1,
+      items: undefined as readonly ListboxItem[] | undefined,
+      places: new Map<string, number>(),
     }),
     api: (context, state) => {
+      // The items one move of the keys is walking, for `isMissing`: held for the length of that
+      // move, so the key path builds no closure and reads an entry the way `positionOf` does.
+      let navigating: readonly ListboxItem[] = NO_ITEMS
+      const isMissing = (position: number) => !navigating[position]
       const navigation = createNavigationState({
         loop: () => context.props().loop ?? true,
       })
@@ -119,11 +189,19 @@ function createSelect() {
         return itemsOf(context.props())
       }
       function current() {
-        return currentOf(state, context.props())
+        return currentNow(state, items())
       }
       function value() {
         const chosen = state.value.get()
-        return isValid(items(), chosen) ? chosen : ""
+        return positionOf(items(), chosen) >= 0 ? chosen : ""
+      }
+      /** The chosen value the frame drew, and the item its keys were on: one lookup a frame. */
+      function drawnValue() {
+        const chosen = state.value.get()
+        return isValid(state, items(), chosen, context.generation()) ? chosen : ""
+      }
+      function drawnCurrent() {
+        return currentOf(state, context.props(), context.generation())
       }
       function openList(key: Key | null = null) {
         if (context.props().disabled === true) {
@@ -158,11 +236,14 @@ function createSelect() {
           return opens ? openList(key) : false
         }
         // Navigation and typeahead read the items themselves, so an edit anywhere
-        // in an array changed in place is seen on the next key.
+        // in an array changed in place is seen on the next key. A hole in the array is no item,
+        // so the keys move past it rather than stop on it.
         const all = items()
         const at = current()
-        const from = all.findIndex((item) => item.value === at)
-        const index = navigationMoveIndex(navigation, all.length, from, key)
+        const from = positionOf(all, at)
+        navigating = all
+        const index = navigationMoveIndex(navigation, all.length, from, key, isMissing)
+        navigating = NO_ITEMS
         const moved = index === null ? null : (all[index]?.value ?? null)
         if (moved !== null) {
           state.highlighted.set(moved, "list-navigation", key)
@@ -203,6 +284,9 @@ function createSelect() {
         value,
         /** The item the keys are on. */
         current,
+        /** The chosen value and the current item as the frame drew them, one lookup a frame. */
+        drawnValue,
+        drawnCurrent,
         /** Opens the list. */
         open: (key: Key | null = null) => openList(key),
         /** Closes the list. */
@@ -240,7 +324,7 @@ function createSelect() {
           if (root.props.disabled === true) {
             return "it is disabled"
           }
-          if (!root.api.items().some((item) => item.value === value)) {
+          if (positionOf(root.api.items(), value) < 0) {
             return `no item "${value}"`
           }
           root.api.select(value)
@@ -248,7 +332,7 @@ function createSelect() {
         },
         highlight: (args) => {
           const value = args[0] ?? ""
-          if (!root.api.items().some((item) => item.value === value)) {
+          if (positionOf(root.api.items(), value) < 0) {
             return `no item "${value}"`
           }
           root.api.highlight(value)
@@ -260,11 +344,11 @@ function createSelect() {
       const Item = slot("item", {
         style: (item) => {
           const theme = item.theme
-          const chosen = item.api.value() === item.value ? theme.selected : NONE
+          const chosen = item.api.drawnValue() === item.value ? theme.selected : NONE
           if (item.props.disabled === true) {
             return mergeStyles(chosen, theme.disabled)
           }
-          return item.api.current() === item.value && item.focusWithin
+          return item.api.drawnCurrent() === item.value && item.focusWithin
             ? focusStyle(chosen, theme.highlight)
             : chosen
         },
@@ -275,7 +359,8 @@ function createSelect() {
         },
         draw: (item) => {
           const { selected } = item.glyphs
-          const mark = item.api.value() === item.value ? selected : " ".repeat(widthOf(selected))
+          const mark =
+            item.api.drawnValue() === item.value ? selected : " ".repeat(widthOf(selected))
           const { columns } = item.rect
           const row = truncate(mark + " ".repeat(item.spacing.gap) + item.label, columns)
           const line = item.raised ? row.padEnd(row.length + columns - widthOf(row)) : row
@@ -318,9 +403,12 @@ function createSelect() {
         const theme = part.theme
         const disabled = part.props.disabled === true
         const items = itemsOf(part.props)
-        const chosen = isValid(items, part.state.value.get()) ? part.state.value.get() : ""
+        const frame = part.frame.generation
+        const chosen = part.api.drawnValue()
         const open = !disabled && part.state.open.get()
-        const shown = chosen ? labelOf(items, chosen) : (part.props.placeholder ?? "")
+        const shown = chosen
+          ? labelOf(part.state, items, chosen, frame)
+          : (part.props.placeholder ?? "")
         const label = part.props.label ? `${part.props.label}: ` : ""
         const columns = Math.max(0, part.rect.columns)
         const arrow = open ? part.glyphs.selectOpen : part.glyphs.selectClosed
@@ -342,20 +430,17 @@ function createSelect() {
           return
         }
         const rows = Math.max(0, part.rect.rows - 1)
-        const at = currentOf(part.state, part.props)
-        const index = Math.max(
-          0,
-          items.findIndex((item) => item.value === at),
-        )
+        const at = part.api.drawnCurrent()
+        const index = Math.max(0, indexOf(part.state, items, at, frame))
         const offset = scrollIntoView(part.state.offset, index, rows, items.length)
         part.state.offset = offset
         for (let row = 0; row < rows && offset + row < items.length; row++) {
-          Item(
-            part,
-            { x: part.rect.x, y: part.rect.y + 1 + row, columns, rows: 1 },
-            null,
-            items[offset + row],
-          )
+          const item = items[offset + row]
+          // A hole is no item: drawing one would put the chosen mark on an empty row.
+          if (!item) {
+            continue
+          }
+          Item(part, { x: part.rect.x, y: part.rect.y + 1 + row, columns, rows: 1 }, null, item)
         }
       }
       return { Root, Content: skippable(live, off), Item }

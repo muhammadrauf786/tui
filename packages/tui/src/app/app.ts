@@ -1,4 +1,4 @@
-import { cellText, clear, createCells, rowText } from "../cells/cells.ts"
+import { type Cells, cellText, clear, createCells, rowText } from "../cells/cells.ts"
 import { type ColorDepth, colorDepthOf, createRenderer } from "../cells/renderer.ts"
 import {
   BOLD,
@@ -11,6 +11,7 @@ import {
   packedColor,
   RGB,
   STRIKETHROUGH,
+  type Styles,
   UNDERLINE,
 } from "../cells/style.ts"
 import {
@@ -21,6 +22,7 @@ import {
   matchesShortcut,
   type Mouse,
   type MouseAction,
+  shortcutParts,
 } from "../terminal/keys.ts"
 import type { Rect } from "../cells/cells.ts"
 import {
@@ -94,6 +96,22 @@ interface AppOptions {
    */
   heldKeys?: boolean
   /**
+   * Whether a multiplexer in front of the terminal passes the graphics protocol's escapes on, as
+   * `passthroughOf` answers it: images then go out wrapped for it to pass on.
+   */
+  graphicsPassthrough?: boolean
+  /**
+   * Calls `onFocusChange` when the window gets or loses the focus, as a terminal reports it while
+   * the mouse is on: `true` for focus, `false` for blur. An app that shows another program's
+   * screen can pass the report on to it.
+   */
+  onFocusChange?: (focused: boolean) => void
+  /**
+   * How long the key reader holds a partial escape sequence: `escapeDelay` for a lone Esc, and
+   * `sequenceDelay` for an unfinished one. `createKeyReader`'s defaults: 25 ms and 250 ms.
+   */
+  keyDelays?: KeyReaderOptions
+  /**
    * How much of the mouse the app takes on the alternate screen.
    *
    * `true` takes all of it: a click focuses the part under it and presses an item, and
@@ -156,13 +174,70 @@ const HOLD_WITHOUT_RELEASE = 500
  * environment: kitty and Ghostty do, and nothing inside tmux or screen, which don't pass it on.
  * @internal
  */
+// The terminal names that draw images with the kitty graphics protocol's placeholders.
+/** @internal */
+function imageTerm(term: string) {
+  return term === "xterm-kitty" || term === "xterm-ghostty" || term === "xterm-rex"
+}
+
+/**
+ * Whether the terminal draws images with the kitty graphics protocol's placeholders, from its
+ * environment: kitty, Ghostty and Rex do, and nothing inside tmux or screen, which don't pass it
+ * on: see `passthroughOf` for tmux.
+ * @internal
+ */
 function graphicsOf(env: Record<string, string | undefined>) {
   if (env.TMUX || (env.TERM ?? "").startsWith("screen")) {
     return false
   }
   // TERM, which each terminal sets for what it runs: TERM_PROGRAM passes on to a terminal started
-  // from another.
-  return env.TERM === "xterm-kitty" || env.TERM === "xterm-ghostty" || env.TERM === "xterm-rex"
+  // from another, and is what tells Rex apart on Windows, where it names itself xterm-256color.
+  return imageTerm(env.TERM ?? "") || env.TERM_PROGRAM === "rex"
+}
+
+// The bytes that start and end a passthrough DCS: `ESC P tmux;` and `ESC \`.
+const DCS_START = [27, 80, 116, 109, 117, 120, 59]
+const DCS_END = [27, 92]
+
+/**
+ * One piece of the graphics protocol's escapes as tmux passes them on: tmux drops an APC it
+ * doesn't know, so each escape is wrapped in a DCS of its own, with every ESC in it doubled.
+ * @internal
+ */
+function passthroughPieces(piece: Uint8Array) {
+  const pieces: Uint8Array[] = []
+  let at = 0
+  while (at + 1 < piece.length) {
+    // An escape, `ESC _ ... ESC \`, up to its end or the piece's.
+    if (piece[at] !== 27 || piece[at + 1] !== 0x5f) {
+      at++
+      continue
+    }
+    let end = at + 2
+    while (end + 1 < piece.length && !(piece[end] === 27 && piece[end + 1] === 0x5c)) {
+      end++
+    }
+    const stop = Math.min(piece.length, end + 2)
+    let escapes = 0
+    for (let index = at; index < stop; index++) {
+      if (piece[index] === 27) {
+        escapes++
+      }
+    }
+    const wrapped = new Uint8Array(DCS_START.length + stop - at + escapes + DCS_END.length)
+    wrapped.set(DCS_START, 0)
+    let to = DCS_START.length
+    for (let index = at; index < stop; index++) {
+      if (piece[index] === 27) {
+        wrapped[to++] = 27
+      }
+      wrapped[to++] = piece[index] ?? 0
+    }
+    wrapped.set(DCS_END, to)
+    pieces.push(wrapped)
+    at = stop
+  }
+  return pieces
 }
 
 // The arrow key the wheel moves a part with.
@@ -226,6 +301,47 @@ function positive(value: number | undefined, fallback: number) {
   return typeof value === "number" && Number.isFinite(value) && value > 0
     ? Math.floor(value)
     : fallback
+}
+
+/**
+ * A printed block's rows down to the last that has something on it, each without the spaces at
+ * its end, as a command's output reads.
+ */
+function blockLines(cells: Cells) {
+  const lines: string[] = []
+  let last = -1
+  for (let y = 0; y < cells.rows; y++) {
+    const line = rowText(cells, y).trimEnd()
+    lines.push(line)
+    if (line.length > 0) {
+      last = y
+    }
+  }
+  lines.length = last + 1
+  return lines
+}
+
+/**
+ * A block of cells to print above these frames: `rows` of them at `columns`, drawn by `view` in
+ * the app's styles, theme, glyphs and spacing, so a printed line looks like the frame's. It takes
+ * the app's background and surface tint too, so a raised component draws on the same surface.
+ */
+function printedCells(
+  styles: Styles,
+  shown: Frame,
+  columns: number,
+  rows: number,
+  view: (frame: Frame) => void,
+) {
+  const cells = createCells(columns, rows)
+  const frame = createFrame(cells, styles, () => {}, shown.theme, shown.glyphs, shown.spacing)
+  frame.background = shown.background
+  frame.tint = shown.tint
+  frame.surfaces = shown.surfaces
+  // Drawn once: the components in it keep nothing, and nothing of it is kept.
+  frame.once = true
+  view(frame)
+  return cells
 }
 
 function sameBytes(first: Uint8Array, second: Uint8Array) {
@@ -301,7 +417,8 @@ function createLoop(options: AppOptions, columns: number, rows: number, clock: (
   frame.focus = focus
   frame.focusComponent = focusComponent
 
-  function draw() {
+  function draw(again = false) {
+    const generation = styles.generation()
     const now = clock()
     frame.delta = frame.generation ? Math.max(0, now - frame.time) : 0
     frame.time = now
@@ -313,6 +430,11 @@ function createLoop(options: AppOptions, columns: number, rows: number, clock: (
     }
     // The props a controlled change made are the frame's now.
     takeControlledChange()
+    // A table of styles that filled while the view drew starts over, and the cells drawn before
+    // it hold ids it no longer has: the frame is drawn again, once, from what's in it now.
+    if (!again && styles.generation() !== generation) {
+      draw(true)
+    }
   }
 
   // Why the focus last moved, for the next `onFocus` and `onBlur`.
@@ -444,6 +566,7 @@ function createLoop(options: AppOptions, columns: number, rows: number, clock: (
     clear(cells)
     frame.focusables.length = 0
     frame.seen.clear()
+    frame.suffixes.clear()
     frame.generation++
     frame.cursor = null
     frame.trapDepth = 0
@@ -452,6 +575,7 @@ function createLoop(options: AppOptions, columns: number, rows: number, clock: (
     frame.agents.length = 0
     frame.privateParts.length = 0
     frame.regions.length = 0
+    frame.dragBounds = null
     frame.owner = ""
     frame.blocked = false
     frame.keysHandler = null
@@ -606,6 +730,17 @@ function createLoop(options: AppOptions, columns: number, rows: number, clock: (
     let wheelBefore = false
     for (let index = 0; index < items.length; index++) {
       const item = items[index]
+      const mouse = item.mouse
+      if (
+        mouse?.action === "drag" &&
+        mouse.button === "left" &&
+        frame.dragBounds &&
+        inside(frame.dragBounds, mouse.x, mouse.y) &&
+        items[index + 1]?.mouse?.action === "drag" &&
+        items[index + 1]?.mouse?.button === "left"
+      ) {
+        continue
+      }
       const moves = navigation(item)
       const wheel = wheeled(item)
       // A keyboard movement can move a component's viewport while its draw brings the highlight
@@ -644,9 +779,11 @@ function createLoop(options: AppOptions, columns: number, rows: number, clock: (
   function track(item: Key) {
     if (item.name === "blur") {
       held.clear()
+      options.onFocusChange?.(false)
       return true
     }
     if (item.name === "focus") {
+      options.onFocusChange?.(true)
       return true
     }
     if (item.event === "release") {
@@ -886,7 +1023,7 @@ function createLoop(options: AppOptions, columns: number, rows: number, clock: (
 
   /** Presses one key by its shortcut: `"down"`, `"enter"`, `"space"`, `"ctrl+k"`, `"x"`. */
   function press(shortcut: string) {
-    const parts = shortcut.split("+")
+    const parts = shortcutParts(shortcut)
     const name = parts[parts.length - 1]
     const space = name === "space"
     const single = space || name.length === 1
@@ -964,10 +1101,12 @@ function runApp(options: AppOptions) {
   const mcp = agent?.serve() ?? false
   let terminal: ReturnType<typeof bindTerminal> | null = null
   const inline = options.rows !== undefined
-  const height = (screen: number) =>
-    inline ? Math.max(1, Math.min(options.rows ?? 1, screen)) : screen
+  // The rows an inline app takes: `setRows` changes them while it runs.
+  let wantedRows = options.rows ?? 1
+  const screenRows = () => (options.output ? options.output.rows || 24 : process.stdout.rows || 24)
+  const height = (screen: number) => (inline ? Math.max(1, Math.min(wantedRows, screen)) : screen)
   const columns = options.output ? options.output.columns || 80 : process.stdout.columns || 80
-  const rows = height(options.output ? options.output.rows || 24 : process.stdout.rows || 24)
+  const rows = height(screenRows())
   const started = performance.now()
   const clock = () => performance.now() - started
   const loop = createLoop(options, columns, rows, clock)
@@ -1054,9 +1193,21 @@ function runApp(options: AppOptions) {
         // but not yet placed.
         terminal.write(SYNC_START)
         for (const piece of graphics) {
-          terminal.write(piece)
+          if (passthrough) {
+            for (const wrapped of passthroughPieces(piece)) {
+              terminal.write(wrapped)
+            }
+          } else {
+            terminal.write(piece)
+          }
         }
         graphics.length = 0
+      }
+    }
+    if (!plain) {
+      const shape = renderer.shapeBytes(loop.frame.cursor)
+      if (shape.length) {
+        terminal.write(shape)
       }
     }
     const bytes = renderer.render(loop.frame.cells, loop.frame.cursor)
@@ -1212,6 +1363,44 @@ function runApp(options: AppOptions) {
       paint()
       return loop.screen()
     },
+    /**
+     * Prints `count` rows above an inline app's frame, drawn by `view` at the screen's width in
+     * the app's styles, theme, glyphs and spacing, and puts them in the terminal's scrollback
+     * with the next frame. False in a full-screen app, which has no scrollback.
+     */
+    print: (count: number, view: (frame: Frame) => void) => {
+      if (!inline) {
+        return false
+      }
+      const rect = loop.frame.rect
+      const cells = printedCells(loop.styles, loop.frame, rect.columns, positive(count, 1), view)
+      if (plain) {
+        // Plain output has no frame of cells: the rows go out as the lines a command writes.
+        let text = ""
+        for (const line of blockLines(cells)) {
+          text += `${line}\n`
+        }
+        terminal?.write(text)
+        return true
+      }
+      renderer.print(cells)
+      loop.frame.redraw()
+      paint()
+      return true
+    },
+    /**
+     * Changes how many rows an inline app takes from the next frame on, up to the screen's: a
+     * prompt that grows and shrinks. False in a full-screen app, which takes them all.
+     */
+    setRows: (count: number) => {
+      if (!inline) {
+        return false
+      }
+      wantedRows = positive(count, 1)
+      loop.resize(loop.frame.rect.columns, height(screenRows()))
+      paint()
+      return true
+    },
   }
   // `yourapp mcp` only answers for the app in the terminal; it never takes one.
   if (mcp) {
@@ -1220,10 +1409,13 @@ function runApp(options: AppOptions) {
   loop.frame.copy = (value: string) => {
     terminal?.copy(value)
   }
-  // Unicode placeholders need true color, which carries an image's id.
+  // Unicode placeholders need true color, which carries an image's id. Through a multiplexer
+  // they reach the terminal only in passthrough escapes, which it passes on when its caller
+  // found that it does.
+  const passthrough = !plain && options.graphicsPassthrough === true
   loop.frame.graphics =
     !plain &&
-    graphicsOf(process.env) &&
+    (graphicsOf(process.env) || passthrough) &&
     (options.colors ?? colorDepthOf(process.env)) === "truecolor"
   /** A key no part and no app callback took: the app's own shortcuts. */
   function unhandled(item: Key) {
@@ -1239,6 +1431,7 @@ function runApp(options: AppOptions) {
     inline,
     plain,
     keyEvents: options.heldKeys ?? false,
+    keyDelays: options.keyDelays,
     mouse: inline ? false : (options.mouse ?? false),
     onSignal: options.onSignal,
     onSignalStart: halt,
@@ -1258,7 +1451,7 @@ function runApp(options: AppOptions) {
       loop.frame.redraw()
       paint()
     },
-    onRestore: () => (inline ? renderer.leave() : new Uint8Array(0)),
+    onRestore: () => (inline ? renderer.leave() : renderer.shapeReset()),
     onResume: () => {
       renderer.invalidate()
       loop.frame.redraw()
@@ -1324,8 +1517,6 @@ function createTestApp(
     graphics?: boolean
     /** The terminal's background as `#rrggbb`, as a terminal that says what it is would. */
     background?: string
-    /** How long a partial escape sequence is held: `escapeDelay` and `sequenceDelay` in ms. */
-    keyDelays?: KeyReaderOptions
     /** One cell's size in device pixels, as the terminal would report it. */
     cellSize?: PixelSize
     /** The screen's size in device pixels, as the terminal would report it. */
@@ -1361,6 +1552,7 @@ function createTestApp(
   // When the held prefix's deadline passes, as the terminal's timer would deliver it.
   let flushAt = 0
   const copied: string[] = []
+  const printed: string[] = []
   loop.frame.copy = (value: string) => {
     copied.push(value)
   }
@@ -1400,6 +1592,21 @@ function createTestApp(
       settle()
       return loop.screen()
     },
+    /**
+     * Prints `count` rows above the app, drawn by `view` as `runApp`'s `print` draws them, and
+     * keeps what they say for `scrollback`.
+     */
+    print(count: number, view: (frame: Frame) => void) {
+      const rect = loop.frame.rect
+      const cells = printedCells(loop.styles, loop.frame, rect.columns, positive(count, 1), view)
+      for (const line of blockLines(cells)) {
+        printed.push(line)
+      }
+      settle()
+      return true
+    },
+    /** What the app printed above its frame: every line, oldest first. */
+    scrollback: () => printed,
     /** Draws now what changed. */
     settle,
     /**
@@ -1525,4 +1732,13 @@ function createTestApp(
   }
 }
 
-export { type AppAgent, type AppOptions, createTestApp, graphicsOf, runApp, type TestCell }
+export {
+  type AppAgent,
+  type AppOptions,
+  createTestApp,
+  graphicsOf,
+  imageTerm,
+  passthroughPieces,
+  runApp,
+  type TestCell,
+}

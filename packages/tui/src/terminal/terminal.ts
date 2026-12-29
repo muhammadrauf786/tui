@@ -1,5 +1,5 @@
 import { writeSync } from "node:fs"
-import { createKeyReader, type Key } from "./keys.ts"
+import { createKeyReader, type Key, type KeyReaderOptions } from "./keys.ts"
 
 /**
  * The stream an app reads keys from: stdin by default. A terminal stream sets raw mode; another
@@ -102,6 +102,11 @@ interface TerminalOptions {
    * Terminals with the kitty keyboard protocol send them; others send presses as before.
    */
   keyEvents?: boolean
+  /**
+   * How long the reader holds a partial escape sequence: `createKeyReader`'s `escapeDelay` for a
+   * lone Esc and `sequenceDelay` for an unfinished sequence.
+   */
+  keyDelays?: KeyReaderOptions
   /** @internal Runs synchronously as a signal ends the app, before the terminal is put back. */
   onSignalStart?: () => void
   /**
@@ -153,6 +158,8 @@ function pasteFramed() {
 // Shift+Enter and Escape arrive as keys of their own. A terminal without the protocol ignores it.
 const ENTER = "\x1b[?1049h\x1b[?2004h\x1b[>1u\x1b[H\x1b[2J"
 const LEAVE = "\x1b[0m\x1b[?25h\x1b[<u\x1b[?1007l\x1b[?2004l\x1b[?1049l"
+// The terminal's default cursor shape, for an app that set one: DECSCUSR 0.
+const CURSOR_DEFAULT = "\x1b[0 q"
 // Alternate scroll mode: in the alternate screen, the wheel arrives as Up/Down (and Left/Right)
 // arrow keys, so the focused part scrolls without the terminal selecting text. xterm, Ghostty and
 // iTerm2 honor it; kitty and WezTerm do it themselves, and Terminal.app has a profile setting.
@@ -259,7 +266,7 @@ type SignalName = "SIGHUP" | "SIGINT" | "SIGQUIT" | "SIGTERM"
 function bindTerminal(options: TerminalOptions) {
   const customInput = options.input
   const customOutput = options.output
-  const reader = createKeyReader()
+  const reader = createKeyReader(options.keyDelays)
   const inline = options.inline ?? false
   // The capture in force, which the app can change while it runs.
   let mouse = inline ? "off" : mouseMode(options.mouse)
@@ -477,7 +484,8 @@ function bindTerminal(options: TerminalOptions) {
   /** Puts the terminal back: every mode the app turned on, the cursor shown, and the screen it took. */
   function leave() {
     // Before the `bound` guard: a restore or exit while suspended has already given the
-    // terminal back, but must still stop a pending restart.
+    // terminal back, but must still stop a pending restart, and a SIGCONT that comes later must
+    // not take the terminal back.
     if (restartTimer !== null) {
       clearTimeout(restartTimer)
       restartTimer = null
@@ -486,6 +494,9 @@ function bindTerminal(options: TerminalOptions) {
       clearInterval(keeper)
       keeper = null
     }
+    suspended = false
+    unwatch("SIGCONT", onContinue)
+    unwatch("SIGTSTP", suspend)
     if (!bound) {
       return
     }
@@ -536,8 +547,6 @@ function bindTerminal(options: TerminalOptions) {
       }
     }
     process.off("exit", onExit)
-    unwatch("SIGCONT", onContinue)
-    unwatch("SIGTSTP", suspend)
     process.off("uncaughtException", onCrash)
     for (const { name, handler } of signals) {
       unwatch(name, handler)
@@ -681,8 +690,10 @@ function bindTerminal(options: TerminalOptions) {
     if (!bound || suspended) {
       return
     }
-    suspended = true
     leave()
+    // Set after leaving, which clears it: a restore while stopped gives the terminal back for
+    // good, and the SIGCONT that follows must not take it again.
+    suspended = true
     keeper = setInterval(() => {}, 1000)
     watch("SIGCONT", onContinue)
     // Our SIGTSTP listener is gone, so the signal stops the process as the shell's Ctrl+Z does.
@@ -780,6 +791,7 @@ type Terminal = ReturnType<typeof bindTerminal>
 export {
   base64,
   bindTerminal,
+  CURSOR_DEFAULT,
   LEAVE,
   MOUSE_OFF,
   type MouseOptions,

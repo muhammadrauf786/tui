@@ -2,7 +2,7 @@ import { spawn } from "node:child_process"
 import { existsSync, mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { LEAVE, MOUSE_OFF } from "../terminal/terminal.ts"
+import { CURSOR_DEFAULT, LEAVE, MOUSE_OFF } from "../terminal/terminal.ts"
 import {
   encodeDefine,
   executeBuild,
@@ -11,7 +11,7 @@ import {
   windowsOutput,
   withNodeEnv,
 } from "./build.ts"
-import { entryArgument, findEntry, requireModuleType } from "./entry.ts"
+import { entryArgument, findEntry, moduleTypeHint } from "./entry.ts"
 import { CommandError } from "./scriptc.ts"
 import { printable } from "./text.ts"
 
@@ -95,12 +95,20 @@ function parseRunArguments(args: readonly string[]) {
   return { positional, program, optimize, strip, staticLink, strict, defines, help }
 }
 
+/**
+ * What a parent writes when it gives the terminal back: the app's modes, and the cursor's shape
+ * when the app was stopped before it could give it back itself. @internal
+ */
+function restoreBytes(resetShape: boolean) {
+  return LEAVE + MOUSE_OFF + (resetShape ? CURSOR_DEFAULT : "")
+}
+
 /** Writes the terminal-restore sequence on Windows, where the app's signal handlers never run. @internal */
-function restoreTerminal() {
+function restoreTerminal(resetShape = false) {
   if (process.platform !== "win32" || !process.stdout.isTTY) {
     return
   }
-  process.stdout.write(LEAVE + MOUSE_OFF)
+  process.stdout.write(restoreBytes(resetShape))
 }
 
 /** Runs a built program in this terminal and resolves with its exit code. @internal */
@@ -110,7 +118,8 @@ async function runProgram(binary: string, args: readonly string[], cwd: string) 
   const stop = (signal: "SIGINT" | "SIGTERM") => {
     stoppedBy = signal
     child.kill()
-    restoreTerminal()
+    // The app is killed before it can give its cursor shape back.
+    restoreTerminal(true)
   }
   const onSigint = () => stop("SIGINT")
   const onSigterm = () => stop("SIGTERM")
@@ -133,7 +142,8 @@ async function runProgram(binary: string, args: readonly string[], cwd: string) 
       if (process.platform === "win32") {
         process.off("SIGINT", onSigint)
         process.off("SIGTERM", onSigterm)
-        restoreTerminal()
+        // A child that ran its own restore has already given its cursor shape back.
+        restoreTerminal(stoppedBy !== null)
       }
       if (stoppedBy === "SIGINT") {
         resolvePromise(130)
@@ -154,8 +164,11 @@ async function runNativeCommand(args: readonly string[]) {
     process.stdout.write(RUN_HELP)
     return 0
   }
-  requireModuleType(cwd)
   const entry = findEntry(cwd, options.positional[0])
+  const blocked = moduleTypeHint(cwd, entry)
+  if (blocked) {
+    throw new CommandError(blocked)
+  }
   const name = entryName(entry)
   // The build output lives in a fresh private directory, so a project file cannot be swapped for
   // a link between the build and the run.
@@ -195,4 +208,4 @@ async function runNativeCommand(args: readonly string[]) {
   }
 }
 
-export { parseRunArguments, restoreTerminal, RUN_HELP, runNativeCommand, runProgram }
+export { parseRunArguments, restoreBytes, restoreTerminal, RUN_HELP, runNativeCommand, runProgram }
