@@ -1,6 +1,8 @@
-import { text } from "../app/frame.ts"
+import { type Frame, text } from "../app/frame.ts"
 import { instanceStyle, mergeStyles } from "../app/theme.ts"
-import { cellOfValue, snapToStep, valueAtCellValue } from "../behaviors/range.ts"
+import { createDrag } from "../behaviors/drag.ts"
+import type { Rect } from "../cells/cells.ts"
+import { cellOfValue, rangeKey, snapToStep, valueAtCellValue } from "../behaviors/range.ts"
 import type { StyleInput } from "../cells/style.ts"
 import {
   type ChangeDetails,
@@ -70,34 +72,30 @@ function createSlider() {
         return state.value.set(snapToStep(value, min, max, step), reason, key)
       }
       function navigate(key: Key) {
-        if (context.props().disabled === true || key.ctrl || key.alt) {
+        if (context.props().disabled === true) {
           return false
         }
         const { min, max, step } = bounds(context.props())
-        const current = clamp(state.value.get(), min, max)
-        const page = step * 10
-        let next = current
-        if (key.name === "left" || key.name === "down") {
-          next = current - step
-        } else if (key.name === "right" || key.name === "up") {
-          next = current + step
-        } else if (key.name === "home") {
-          next = min
-        } else if (key.name === "end") {
-          next = max
-        } else if (key.name === "pageup") {
-          next = current - page
-        } else if (key.name === "pagedown") {
-          next = current + page
-        } else {
+        const next = rangeKey(state.value.get(), key, min, max, step)
+        if (next === null) {
           return false
         }
-        const value = snapToStep(next, min, max, step)
-        if (value !== current) {
-          setValue(value, "list-navigation", key)
+        if (next !== clamp(state.value.get(), min, max)) {
+          setValue(next, "list-navigation", key)
         }
         return true
       }
+      // The track the drag started on: the pointer keeps setting the value from it after it
+      // leaves the slider, which is what a drag on a slider is for.
+      const track = { x: 0, y: 0, columns: 0, rows: 0 }
+      function setFromCell(x: number, y: number, key: Key) {
+        const { min, max, step } = bounds(context.props())
+        state.value.set(valueAtCellValue(x, y, track, min, max, step), "item-press", key)
+      }
+      const drag = createDrag({
+        onStart: (sample) => setFromCell(sample.x, sample.y, sample.key),
+        onMove: (sample) => setFromCell(sample.x, sample.y, sample.key),
+      })
       return {
         /** The value now. */
         value: () => state.value.get(),
@@ -109,6 +107,17 @@ function createSlider() {
           setValue(state.value.get() + amount * bounds(context.props()).step, "imperative", null),
         /** What a key does to the slider, as `Content` does with it. True when it did something. */
         navigate,
+        /**
+         * What a press on the track does: sets the value there, then follows the pointer until it
+         * is released, inside the slider's rect or outside it.
+         */
+        press: (rect: Rect, frame: Frame, key: Key) => {
+          track.x = rect.x
+          track.y = rect.y
+          track.columns = rect.columns
+          track.rows = rect.rows
+          return drag.mouse(key, frame)
+        },
       }
     },
     agent: (root) => ({
@@ -156,18 +165,15 @@ function createSlider() {
         },
         mouse: (key, track) => {
           const mouse = key.mouse
-          const drags = mouse?.action === "press" || mouse?.action === "drag"
-          const { columns } = track.rect
-          if (!drags || mouse.button !== "left" || track.props.disabled === true || columns <= 0) {
+          if (
+            mouse?.action !== "press" ||
+            mouse.button !== "left" ||
+            track.props.disabled === true ||
+            track.rect.columns <= 0
+          ) {
             return false
           }
-          const { min, max, step } = bounds(track.props)
-          track.state.value.set(
-            valueAtCellValue(mouse.x, mouse.y, track.rect, min, max, step),
-            "item-press",
-            key,
-          )
-          return true
+          return track.api.press(track.rect, track.frame, key)
         },
         draw: (track) => {
           const theme = track.theme
@@ -211,26 +217,16 @@ function createSlider() {
         keys: (key, part) => part.api.navigate(key),
         mouse: (key, part) => {
           const mouse = key.mouse
-          const drags = mouse?.action === "press" || mouse?.action === "drag"
           if (
-            !drags ||
+            mouse?.action !== "press" ||
             mouse.button !== "left" ||
             part.props.disabled === true ||
-            part.drew.indexOf("track") >= 0
+            part.drew.indexOf("track") >= 0 ||
+            part.rect.columns <= 0
           ) {
             return false
           }
-          const { columns } = part.rect
-          if (columns <= 0) {
-            return false
-          }
-          const { min, max, step } = bounds(part.props)
-          part.state.value.set(
-            valueAtCellValue(mouse.x, mouse.y, part.rect, min, max, step),
-            "item-press",
-            key,
-          )
-          return true
+          return part.api.press(part.rect, part.frame, key)
         },
         draw: (part) => drawSlider(part),
       })

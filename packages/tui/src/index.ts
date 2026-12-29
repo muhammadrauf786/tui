@@ -229,6 +229,7 @@ export {
   cellOfValue,
   createRange,
   fractionOfValue,
+  rangeKey,
   snapToStep,
   stepValue,
   valueAtCellValue,

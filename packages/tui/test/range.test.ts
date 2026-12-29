@@ -6,6 +6,7 @@ import {
   fractionOfValue,
   type Key,
   type KeyName,
+  rangeKey,
   snapToStep,
   stepValue,
   valueAtCellValue,
@@ -441,4 +442,34 @@ test("an extreme range keeps every thumb finite, sorted and inside the bounds", 
       }
     }
   }
+})
+
+/** A key press, for the helpers that take one. */
+function pressKey(name: KeyName, extra: Partial<Key> = {}): Key {
+  return {
+    name,
+    text: "",
+    base: name,
+    event: "press",
+    ctrl: false,
+    alt: false,
+    shift: false,
+    alone: true,
+    ...extra,
+  }
+}
+
+test("a key moves a value on its step grid, and leaves Ctrl and Alt alone", () => {
+  assert.equal(rangeKey(50, pressKey("right"), 0, 100, 5), 55)
+  assert.equal(rangeKey(50, pressKey("up"), 0, 100, 5), 55)
+  assert.equal(rangeKey(50, pressKey("left"), 0, 100, 5), 45)
+  assert.equal(rangeKey(50, pressKey("down"), 0, 100, 5), 45)
+  assert.equal(rangeKey(50, pressKey("home"), 0, 100, 5), 0)
+  assert.equal(rangeKey(50, pressKey("end"), 0, 100, 5), 100)
+  assert.equal(rangeKey(50, pressKey("pagedown"), 0, 100, 5), 100)
+  assert.equal(rangeKey(100, pressKey("pageup"), 0, 100, 5), 50)
+  assert.equal(rangeKey(3, pressKey("left"), 0, 10, 3), 0, "the grid starts at the low end")
+  assert.equal(rangeKey(50, pressKey("enter"), 0, 100, 5), null)
+  assert.equal(rangeKey(50, pressKey("right", { ctrl: true }), 0, 100, 5), null)
+  assert.equal(rangeKey(50, pressKey("right", { alt: true }), 0, 100, 5), null)
 })
