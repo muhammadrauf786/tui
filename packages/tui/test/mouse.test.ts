@@ -596,3 +596,29 @@ test("a slider follows a drag past its own rect until the release", () => {
   app.input(release(15, 1))
   assert.equal(values.at(-1), 100, "the pointer keeps setting the value outside the rect")
 })
+
+test("a slider disabled partway through a drag stops following the pointer", () => {
+  const values: number[] = []
+  let disabled = false
+  const app = createTestApp({
+    mouse: true,
+    columns: 20,
+    rows: 2,
+    view: (frame) =>
+      Slider.Root(
+        frame,
+        { id: "level", disabled, onValueChange: (value) => values.push(value) },
+        (root) => Slider.Content(root, { x: 0, y: 0, columns: 10, rows: 1 }),
+      ),
+  })
+  app.input(press(0, 0))
+  app.input(drag(3, 0))
+  const before = values.at(-1) ?? -1
+  assert.ok(before > 0, `a drag on the track sets ${before}`)
+  disabled = true
+  app.frame.redraw()
+  app.settle()
+  app.input(drag(9, 0))
+  app.input(release(9, 0))
+  assert.equal(values.at(-1), before, "a disabled slider takes no more moves")
+})

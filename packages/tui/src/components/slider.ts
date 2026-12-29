@@ -89,12 +89,21 @@ function createSlider() {
       // leaves the slider, which is what a drag on a slider is for.
       const track = { x: 0, y: 0, columns: 0, rows: 0 }
       function setFromCell(x: number, y: number, key: Key) {
+        if (context.props().disabled === true) {
+          return false
+        }
         const { min, max, step } = bounds(context.props())
         state.value.set(valueAtCellValue(x, y, track, min, max, step), "item-press", key)
+        return true
       }
       const drag = createDrag({
         onStart: (sample) => setFromCell(sample.x, sample.y, sample.key),
-        onMove: (sample) => setFromCell(sample.x, sample.y, sample.key),
+        onMove: (sample) => {
+          // A slider disabled partway through a drag stops following the pointer and lets go of it.
+          if (setFromCell(sample.x, sample.y, sample.key) === false) {
+            drag.cancel()
+          }
+        },
       })
       return {
         /** The value now. */
